@@ -1,0 +1,35 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Playwright / Vitest Testausgaben
+test-results
+playwright-report
+coverage
+
+# Claude Code Sitzungsdaten (keine Projektdatei)
+.claude/
+
+# Persönliche Vergleichsdaten aus scripts/benchmark.mjs (nur lokal, nicht veröffentlichen)
+benchmark-result.json
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

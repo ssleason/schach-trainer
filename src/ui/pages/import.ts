@@ -1,0 +1,157 @@
+import { importRecentBlitzGames, getCurrentBlitzRating } from "../../chesscom";
+import { getMetaValue, setMetaValue, saveGame, saveMoves, gameExists, exportBackup, importBackup } from "../../db";
+import { splitPgnGames, parseSingleGame, toGameRecord } from "../../pgn";
+import { requestPersistence } from "../../db";
+import { escapeHtml } from "../format";
+
+const USERNAME_KEY = "chesscomUsername";
+const DEFAULT_USERNAME = "charts1freestlye";
+
+export async function renderImport(container: HTMLElement): Promise<void> {
+  const username = (await getMetaValue<string>(USERNAME_KEY)) ?? DEFAULT_USERNAME;
+  await setMetaValue(USERNAME_KEY, username);
+
+  container.innerHTML = `
+    <h1>Import</h1>
+
+    <div class="card">
+      <h2>Chess.com</h2>
+      <label>Benutzername
+        <input id="username" type="text" value="${escapeHtml(username)}" />
+      </label>
+      <div class="actions">
+        <button id="fetch-rating" class="btn-secondary">Aktuelle Wertung holen</button>
+        <button id="import-btn" class="btn-primary">Letzte 100 gewertete Blitzpartien importieren</button>
+      </div>
+      <div id="rating-out"></div>
+      <div id="import-out"></div>
+    </div>
+
+    <div class="card">
+      <h2>PGN hochladen</h2>
+      <p>Eine oder mehrere Partien als PGN-Datei (z. B. Export von Chess.com oder Lichess).</p>
+      <input id="pgn-file" type="file" accept=".pgn,text/plain" />
+      <div id="pgn-out"></div>
+    </div>
+
+    <div class="card">
+      <h2>Datensicherung</h2>
+      <p>Safari kann Daten selten genutzter Seiten löschen. Lade regelmäßig eine Sicherung herunter.</p>
+      <div class="actions">
+        <button id="export-btn" class="btn-secondary">Als JSON exportieren</button>
+        <button id="persist-btn" class="btn-secondary">Dauerhaften Speicher anfragen</button>
+      </div>
+      <label>Backup wiederherstellen
+        <input id="import-backup-file" type="file" accept="application/json" />
+      </label>
+      <div id="backup-out"></div>
+    </div>
+  `;
+
+  const usernameInput = container.querySelector<HTMLInputElement>("#username")!;
+  usernameInput.addEventListener("change", () => setMetaValue(USERNAME_KEY, usernameInput.value.trim()));
+
+  container.querySelector("#fetch-rating")!.addEventListener("click", async () => {
+    const out = container.querySelector("#rating-out")!;
+    out.textContent = "Lade...";
+    try {
+      const rating = await getCurrentBlitzRating(usernameInput.value.trim());
+      if (rating === null) {
+        out.textContent = "Keine Blitz-Wertung gefunden (noch keine gewertete Blitzpartie gespielt?).";
+      } else {
+        await setMetaValue("currentBlitzRating", rating);
+        out.textContent = `Aktuelle Blitz-Wertung: ${rating}`;
+      }
+    } catch (err) {
+      out.textContent = `Fehler: ${(err as Error).message}`;
+    }
+  });
+
+  container.querySelector("#import-btn")!.addEventListener("click", async () => {
+    const out = container.querySelector("#import-out")!;
+    out.textContent = "Starte Import...";
+    try {
+      const result = await importRecentBlitzGames(usernameInput.value.trim(), {
+        limit: 100,
+        allowedBaseSeconds: [180, 300],
+        onProgress: (p) => {
+          out.textContent = `${p.monthsChecked} Monat(e) geprüft, ${p.gamesFound} passende Partien gefunden...`;
+        },
+      });
+      out.innerHTML = `
+        <p><strong>${result.imported.length}</strong> neue Partien importiert.</p>
+        <p>${result.skippedDuplicate} bereits vorhanden (übersprungen), ${result.skippedFilter} passten nicht zum Filter (z. B. Variante, nicht gewertet, andere Bedenkzeit).</p>
+        <p><a href="#/games">Zu den Partien →</a></p>
+      `;
+    } catch (err) {
+      out.textContent = `Fehler: ${(err as Error).message}`;
+    }
+  });
+
+  container.querySelector("#pgn-file")!.addEventListener("change", async (e) => {
+    const out = container.querySelector("#pgn-out")!;
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const blocks = splitPgnGames(text);
+    if (blocks.length === 0) {
+      out.textContent = "Keine gültige PGN-Partie gefunden.";
+      return;
+    }
+    let imported = 0;
+    let duplicates = 0;
+    let invalid = 0;
+    for (const block of blocks) {
+      const parsed = parseSingleGame(block);
+      if (!parsed) {
+        invalid++;
+        continue;
+      }
+      const record = toGameRecord(parsed, block, usernameInput.value.trim() || null, "pgn");
+      if (await gameExists(record.id)) {
+        duplicates++;
+        continue;
+      }
+      await saveGame(record);
+      await saveMoves(parsed.moves.map((m) => ({ ...m, gameId: record.id })));
+      imported++;
+    }
+    out.innerHTML = `<p>${imported} importiert, ${duplicates} Duplikate übersprungen, ${invalid} ungültig.</p><p><a href="#/games">Zu den Partien →</a></p>`;
+    input.value = "";
+  });
+
+  container.querySelector("#export-btn")!.addEventListener("click", async () => {
+    const backup = await exportBackup();
+    const blob = new Blob([JSON.stringify(backup)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `schach-trainer-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  container.querySelector("#persist-btn")!.addEventListener("click", async () => {
+    const out = container.querySelector("#backup-out")!;
+    const ok = await requestPersistence();
+    out.textContent = ok
+      ? "Dauerhafter Speicher ist aktiv."
+      : "Safari hat die Anfrage nicht bestätigt – Backups bleiben trotzdem wichtig.";
+  });
+
+  container.querySelector("#import-backup-file")!.addEventListener("change", async (e) => {
+    const out = container.querySelector("#backup-out")!;
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      await importBackup(data);
+      out.textContent = `Backup wiederhergestellt: ${data.games?.length ?? 0} Partien, ${data.moves?.length ?? 0} Züge.`;
+    } catch (err) {
+      out.textContent = `Fehler beim Wiederherstellen: ${(err as Error).message}`;
+    }
+    input.value = "";
+  });
+}
