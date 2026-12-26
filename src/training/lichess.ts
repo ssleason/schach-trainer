@@ -66,7 +66,7 @@ export async function fetchLichessTaskFor(errorType: ErrorType): Promise<Trainin
     fen: data.puzzle.fen,
     mover: data.puzzle.fen.split(" ")[1] === "w" ? "white" : "black",
     acceptableUci: [data.puzzle.solution[0]],
-    refutationPv: data.puzzle.solution,
+    solutionPv: data.puzzle.solution,
     errorType,
   };
   await saveTrainingItems([item]);

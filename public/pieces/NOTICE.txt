@@ -1,0 +1,5 @@
+Schachfiguren-Satz "cburnett"
+Autor: Colin M.L. Burnett
+Lizenz: GPLv2 oder später (siehe CBURNETT-GPL2-LICENSE.txt)
+Bezogen von: https://github.com/lichess-org/lila/tree/master/public/piece/cburnett
+Unverändert übernommen.

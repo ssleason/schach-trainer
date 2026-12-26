@@ -1,11 +1,10 @@
 import { Chess, type Square, type PieceSymbol, type Color } from "chess.js";
 
-const UNICODE: Record<Color, Record<PieceSymbol, string>> = {
-  w: { p: "♙", n: "♘", b: "♗", r: "♖", q: "♕", k: "♔" },
-  b: { p: "♟", n: "♞", b: "♝", r: "♜", q: "♛", k: "♚" },
-};
-
 const FILES = ["a", "b", "c", "d", "e", "f", "g", "h"];
+
+function pieceImageSrc(color: Color, type: PieceSymbol): string {
+  return `${import.meta.env.BASE_URL}pieces/${color}${type.toUpperCase()}.svg`;
+}
 
 export interface BoardOptions {
   interactive?: boolean;
@@ -75,20 +74,31 @@ export class ChessBoard {
         )
       : new Set<string>();
 
-    this.container.innerHTML = this.squareOrder()
-      .map((sq) => {
+    const order = this.squareOrder();
+    const files = this.opts.orientation === "white" ? FILES : [...FILES].reverse();
+    const ranks = this.opts.orientation === "white" ? [8, 7, 6, 5, 4, 3, 2, 1] : [1, 2, 3, 4, 5, 6, 7, 8];
+
+    this.container.innerHTML = order
+      .map((sq, i) => {
         const file = sq.charCodeAt(0) - 97;
         const rank = Number(sq[1]);
         const isDark = (file + rank) % 2 === 0;
         const piece = this.chess.get(sq as Square);
         const classes = ["sq", isDark ? "sq-dark" : "sq-light"];
         if (this.selected === sq) classes.push("sq-selected");
-        if (legalTargets.has(sq)) classes.push("sq-target");
+        if (legalTargets.has(sq)) classes.push(piece ? "sq-target-capture" : "sq-target");
         if (kingSquare === sq) classes.push("sq-check");
         if (this.highlightSquares.has(sq)) classes.push("sq-highlight");
-        const glyph = piece ? UNICODE[piece.color][piece.type] : "";
-        const pieceClass = piece ? (piece.color === "w" ? "piece-white" : "piece-black") : "";
-        return `<button type="button" class="${classes.join(" ")}" data-square="${sq}" aria-label="${sq}"><span class="${pieceClass}">${glyph}</span></button>`;
+
+        const col = i % 8;
+        const row = Math.floor(i / 8);
+        const fileLabel = row === 7 ? `<span class="coord coord-file">${files[col]}</span>` : "";
+        const rankLabel = col === 7 ? `<span class="coord coord-rank">${ranks[row]}</span>` : "";
+
+        const img = piece
+          ? `<img class="piece-img" src="${pieceImageSrc(piece.color, piece.type)}" alt="${piece.color === "w" ? "Weiß" : "Schwarz"} ${piece.type}" draggable="false" />`
+          : "";
+        return `<button type="button" class="${classes.join(" ")}" data-square="${sq}" aria-label="${sq}">${img}${fileLabel}${rankLabel}</button>`;
       })
       .join("");
 
@@ -172,10 +182,10 @@ export class ChessBoard {
     const color = this.chess.turn();
     const overlay = document.createElement("div");
     overlay.className = "promotion-overlay";
-    overlay.innerHTML = ["q", "r", "b", "n"]
+    overlay.innerHTML = (["q", "r", "b", "n"] as PieceSymbol[])
       .map(
         (p) =>
-          `<button type="button" class="promotion-choice" data-piece="${p}">${UNICODE[color][p as PieceSymbol]}</button>`,
+          `<button type="button" class="promotion-choice" data-piece="${p}"><img src="${pieceImageSrc(color, p)}" alt="${p}" /></button>`,
       )
       .join("");
     overlay.querySelectorAll<HTMLButtonElement>(".promotion-choice").forEach((btn) => {

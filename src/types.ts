@@ -140,7 +140,7 @@ export interface TrainingItem {
 
   // own_error / lichess: akzeptierte Lösungszüge (UCI) + Erklärung
   acceptableUci?: string[];
-  refutationPv?: string[]; // Antwort bei falschem Zug
+  solutionPv?: string[]; // vollständige Lösungsvariante AB `fen` (für die Anzeige "Lösung: ...")
   errorType?: ErrorType;
 
   // own_threat: existiert an dieser Stellung eine konkrete Drohung des Gegners?

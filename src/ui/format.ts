@@ -21,6 +21,19 @@ export function uciLineToSan(fen: string, uciMoves: string[] | null | undefined,
   return sans.join(" ") || "–";
 }
 
+export const PHASE_LABELS: Record<string, string> = {
+  eroeffnung: "Eröffnung",
+  mittelspiel: "Mittelspiel",
+  endspiel: "Endspiel",
+};
+
+export const MOVE_TAG_LABELS: Record<string, string> = {
+  ...PHASE_LABELS,
+  unter_30s: "unter 30 Sekunden",
+  zu_schnell_gezogen: "zu schnell gezogen",
+  vorteil_verspielt: "Vorteil verspielt",
+};
+
 export function formatEval(cp: number | null, mate: number | null): string {
   if (mate !== null) return mate > 0 ? `Matt in ${mate}` : `Matt in ${Math.abs(mate)} (Gegner)`;
   if (cp === null) return "–";

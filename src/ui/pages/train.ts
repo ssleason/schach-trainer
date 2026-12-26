@@ -5,6 +5,7 @@ import { refreshOwnTrainingItems, topUpLichessItems, buildDayQueue, type QueueEn
 import { applySrsAnswer } from "../../training/srs";
 import { ChessBoard } from "../chessboard";
 import { ERROR_LABELS } from "../../stats/homeStats";
+import { ERROR_EXPLANATIONS } from "../../content/errorExplanations";
 import { uciLineToSan, escapeHtml } from "../format";
 import { squareFromUci } from "../../analysis/hanging";
 import type { TrainingItem } from "../../types";
@@ -160,12 +161,24 @@ function renderMoveTask(
     done = true;
     if (timerHandle !== null) window.clearInterval(timerHandle);
     const feedback = area.querySelector("#feedback-area")!;
-    const solutionSan = uciLineToSan(item.fen, item.refutationPv ?? item.acceptableUci, 5);
+    const solutionSan = uciLineToSan(item.fen, item.solutionPv ?? item.acceptableUci, 5);
+    const expl = item.errorType ? ERROR_EXPLANATIONS[item.errorType] : null;
+
+    const explainHtml =
+      !correct && expl
+        ? `<p class="feedback-explain">${escapeHtml(expl.wasPassiert)}</p>
+           <p class="feedback-explain"><strong>Warum es Punkte kostet:</strong> ${escapeHtml(expl.warumPunkte)}</p>
+           <p class="feedback-rule"><strong>Denkregel:</strong> ${escapeHtml(expl.denkregel)}</p>`
+        : correct && expl
+          ? `<p class="feedback-rule"><strong>Denkregel, damit das sitzt:</strong> ${escapeHtml(expl.denkregel)}</p>`
+          : "";
+
     feedback.innerHTML = `
       <div class="task-feedback ${correct ? "correct" : "wrong"}">
-        ${correct ? "Richtig!" : "Das war nicht der beste Zug."}
-        ${item.errorType ? `<div class="stat-line">Thema: ${ERROR_LABELS[item.errorType]}</div>` : ""}
-        <div class="stat-line">Lösung: ${escapeHtml(solutionSan)}</div>
+        <p class="feedback-title">${correct ? "Richtig!" : "Das war nicht der beste Zug."}</p>
+        ${item.errorType ? `<p class="stat-line">Thema: ${ERROR_LABELS[item.errorType]}</p>` : ""}
+        <p class="stat-line">Lösung: ${escapeHtml(solutionSan)}</p>
+        ${explainHtml}
       </div>
       <div class="actions"><button id="continue-btn" class="btn-primary">Weiter</button></div>`;
     feedback.querySelector("#continue-btn")!.addEventListener("click", () => onDone(correct));

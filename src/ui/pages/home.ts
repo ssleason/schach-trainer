@@ -3,7 +3,7 @@ import { computeHomeFocus, pickVorsprungTheme, ERROR_LABELS, type ErrorTypeStat 
 import { getBenchmark } from "../../stats/benchmark";
 import { resolveActiveFocus } from "../../stats/progress";
 import { ERROR_EXPLANATIONS } from "../../content/errorExplanations";
-import { escapeHtml } from "../format";
+import { escapeHtml, PHASE_LABELS } from "../format";
 import type { MaiaFindingsData } from "../../types";
 
 function ratingStages(current: number): number[] {
@@ -121,7 +121,7 @@ export async function renderHome(container: HTMLElement): Promise<void> {
   const strengthHtml = result.strength
     ? `<div class="card">
         <h2>Deine Stärke</h2>
-        <p>Im Abschnitt <strong>${result.strength.phase}</strong> machst du die wenigsten groben Fehler: nur ${result.strength.blundersPer100.toFixed(1)} pro 100 Züge (Stichprobe: ${result.strength.sampleSize} Züge).</p>
+        <p>Im Abschnitt <strong>${PHASE_LABELS[result.strength.phase] ?? result.strength.phase}</strong> machst du die wenigsten groben Fehler: nur ${result.strength.blundersPer100.toFixed(1)} pro 100 Züge (Stichprobe: ${result.strength.sampleSize} Züge).</p>
       </div>`
     : `<div class="card"><p class="missing">Noch nicht genug Daten für eine belegte Stärke.</p></div>`;
 

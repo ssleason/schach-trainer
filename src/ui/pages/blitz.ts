@@ -7,13 +7,7 @@ import {
 } from "../../stats/blitzStats";
 import { findOpeningIssues } from "../../stats/openings";
 import { ERROR_LABELS } from "../../stats/homeStats";
-import { escapeHtml } from "../format";
-
-const PHASE_LABELS: Record<string, string> = {
-  eroeffnung: "Eröffnung",
-  mittelspiel: "Mittelspiel",
-  endspiel: "Endspiel",
-};
+import { escapeHtml, PHASE_LABELS } from "../format";
 
 export async function renderBlitz(container: HTMLElement): Promise<void> {
   container.innerHTML = `<p>Lade...</p>`;

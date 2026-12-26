@@ -19,12 +19,14 @@ wurden.
 | chess.js | 1.4.0 | BSD-2-Clause | [jhlywa/chess.js](https://github.com/jhlywa/chess.js) | Nein, unverändert über npm |
 | idb | 8.0.4 | ISC | [jakearchibald/idb](https://github.com/jakearchibald/idb) | Nein, unverändert über npm |
 | Workbox (vom Build generierter Service Worker, `dist/workbox-*.js`) | – | MIT | [GoogleChrome/workbox](https://github.com/GoogleChrome/workbox) | Nein, automatisch generiert über `vite-plugin-pwa` |
+| Schachfiguren-Satz "cburnett" (`public/pieces/*.svg`) | – | GPLv2+ | [lichess-org/lila](https://github.com/lichess-org/lila/tree/master/public/piece/cburnett), Autor Colin M.L. Burnett | Nein, unverändert |
 
-Die vollständigen Lizenztexte von Stockfish und Maia-3/onnxruntime-web liegen
-zusätzlich direkt neben den jeweiligen Dateien:
+Die vollständigen Lizenztexte von Stockfish, Maia-3/onnxruntime-web und dem
+Schachfiguren-Satz liegen zusätzlich direkt neben den jeweiligen Dateien:
 `public/engine/STOCKFISH-GPL-LICENSE.txt`,
 `public/maia/MAIA3-WEB-AGPL-LICENSE.txt`,
-`public/maia/ONNXRUNTIME-MIT-LICENSE.txt`.
+`public/maia/ONNXRUNTIME-MIT-LICENSE.txt`,
+`public/pieces/CBURNETT-GPL2-LICENSE.txt`.
 
 ## Nur zum Bauen/Testen verwendet (nicht in der ausgelieferten App enthalten)
 

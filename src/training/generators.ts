@@ -33,7 +33,7 @@ export function generateOwnErrorTasks(myErrorMoves: MoveAnalysis[]): TrainingIte
       fen: m.fenBefore,
       mover: m.mover,
       acceptableUci: acceptable,
-      refutationPv: m.punishPv ?? undefined,
+      solutionPv: m.bestPv ?? undefined,
       errorType: m.errorType,
     });
   }

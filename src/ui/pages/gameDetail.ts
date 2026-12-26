@@ -1,6 +1,6 @@
 import { getGame, getMoves } from "../../db";
 import { ERROR_LABELS } from "../../stats/homeStats";
-import { formatEval, formatClock, escapeHtml, uciLineToSan as pvToSan } from "../format";
+import { formatEval, formatClock, escapeHtml, uciLineToSan as pvToSan, MOVE_TAG_LABELS } from "../format";
 import type { MoveAnalysis } from "../../types";
 
 function moveRow(m: MoveAnalysis): string {
@@ -14,7 +14,7 @@ function moveRow(m: MoveAnalysis): string {
     ? `<span class="badge ${lossClass}">${ERROR_LABELS[m.errorType]}</span>`
     : "";
   const tagsHtml = m.tags.length
-    ? `<span class="tags">${m.tags.map((t) => escapeHtml(t)).join(", ")}</span>`
+    ? `<span class="tags">${m.tags.map((t) => escapeHtml(MOVE_TAG_LABELS[t] ?? t)).join(", ")}</span>`
     : "";
   const bestLine = m.errorType && m.bestPv ? `<div class="pv">Besser war: ${escapeHtml(pvToSan(m.fenBefore, m.bestPv))}</div>` : "";
   const punishLine = m.errorType && m.punishPv ? `<div class="pv">Antwort des Gegners: ${escapeHtml(pvToSan(m.fenAfter, m.punishPv))}</div>` : "";
