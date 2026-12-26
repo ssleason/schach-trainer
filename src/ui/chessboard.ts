@@ -13,6 +13,21 @@ export interface BoardOptions {
   onMove?: (info: { uci: string; san: string; fenAfter: string }) => void;
 }
 
+export interface BoardArrow {
+  from: Square;
+  to: Square;
+  /** "own" (blau) = eigener Zug, "opponent" (orange) = erzwungene Gegner-Antwort. */
+  kind?: "own" | "opponent";
+}
+
+const ARROW_COLORS: Record<"own" | "opponent", string> = { own: "#2f5fa8", opponent: "#d9480f" };
+
+function squareToUnitXY(square: Square, orientation: "white" | "black"): { x: number; y: number } {
+  const file = square.charCodeAt(0) - 97; // 0-7
+  const rank = Number(square[1]); // 1-8
+  return orientation === "white" ? { x: file, y: 8 - rank } : { x: 7 - file, y: rank - 1 };
+}
+
 interface DragCandidate {
   square: Square;
   pointerId: number;
@@ -39,6 +54,7 @@ export class ChessBoard {
   private dragGhost: HTMLImageElement | null = null;
   private dragFromSquare: Square | null = null;
   private hoverTargetEl: HTMLElement | null = null;
+  private arrows: BoardArrow[] = [];
 
   constructor(container: HTMLElement, fen: string, opts: BoardOptions = {}) {
     this.container = container;
@@ -55,6 +71,13 @@ export class ChessBoard {
     this.chess = new Chess(fen);
     this.selected = null;
     this.pendingPromotion = null;
+    this.arrows = [];
+    this.render();
+  }
+
+  /** Zeigt Pfeile für Züge an (z.B. um eine erzählte Zugfolge auch fürs Auge zu zeigen). */
+  setArrows(arrows: BoardArrow[]): void {
+    this.arrows = arrows;
     this.render();
   }
 
@@ -142,9 +165,44 @@ export class ChessBoard {
       })
       .join("");
 
+    if (this.arrows.length > 0) {
+      this.container.insertAdjacentHTML("beforeend", this.renderArrowsSvg());
+    }
+
     if (this.pendingPromotion) {
       this.renderPromotionPicker();
     }
+  }
+
+  private renderArrowsSvg(): string {
+    const orientation = this.opts.orientation ?? "white";
+    const lines = this.arrows
+      .map((a) => {
+        const p1 = squareToUnitXY(a.from, orientation);
+        const p2 = squareToUnitXY(a.to, orientation);
+        const cx1 = p1.x + 0.5;
+        const cy1 = p1.y + 0.5;
+        const cx2raw = p2.x + 0.5;
+        const cy2raw = p2.y + 0.5;
+        // Pfeilspitze etwas vor dem Zielfeldmittelpunkt enden lassen, damit sie nicht
+        // hinter der Figur verschwindet.
+        const dx = cx2raw - cx1;
+        const dy = cy2raw - cy1;
+        const len = Math.hypot(dx, dy) || 1;
+        const pullBack = 0.32;
+        const cx2 = cx2raw - (dx / len) * pullBack;
+        const cy2 = cy2raw - (dy / len) * pullBack;
+        const color = ARROW_COLORS[a.kind ?? "own"];
+        return `<line x1="${cx1}" y1="${cy1}" x2="${cx2}" y2="${cy2}" stroke="${color}" stroke-width="0.11" stroke-linecap="round" marker-end="url(#arrowhead-${a.kind ?? "own"})" opacity="0.9" />`;
+      })
+      .join("");
+    const markers = (["own", "opponent"] as const)
+      .map(
+        (kind) =>
+          `<marker id="arrowhead-${kind}" markerWidth="4" markerHeight="4" refX="2.2" refY="2" orient="auto"><path d="M0,0 L4,2 L0,4 Z" fill="${ARROW_COLORS[kind]}" /></marker>`,
+      )
+      .join("");
+    return `<svg class="board-arrows" viewBox="0 0 8 8" preserveAspectRatio="none"><defs>${markers}</defs>${lines}</svg>`;
   }
 
   private findKingSquare(color: Color): Square | null {

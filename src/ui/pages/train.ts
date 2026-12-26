@@ -1,4 +1,4 @@
-import { Chess } from "chess.js";
+import { Chess, type Square } from "chess.js";
 import { getEngine } from "../../engine/client";
 import { getTrainingReview, saveTrainingReview } from "../../db";
 import { refreshOwnTrainingItems, topUpLichessItems, buildDayQueue, type QueueEntry } from "../../training/queue";
@@ -12,6 +12,10 @@ import { DEFAULT_THRESHOLDS } from "../../types";
 import type { TrainingItem } from "../../types";
 
 const TIMED_SECONDS = 15;
+
+function arrowFor(uci: string, kind: "own" | "opponent"): { from: Square; to: Square; kind: "own" | "opponent" } {
+  return { from: uci.slice(0, 2) as Square, to: uci.slice(2, 4) as Square, kind };
+}
 
 export async function renderTrain(container: HTMLElement): Promise<void> {
   container.innerHTML = `
@@ -158,7 +162,7 @@ function renderMoveTask(
   async function handleMove(uci: string): Promise<void> {
     const correct = isAcceptable(uci);
     if (correct) {
-      finish(true, null);
+      finish(true, null, uci);
       return;
     }
     done = true; // sperrt weitere Klicks, während die Auswertung läuft
@@ -170,7 +174,7 @@ function renderMoveTask(
     } catch {
       judgment = null;
     }
-    finish(false, judgment);
+    finish(false, judgment, uci);
   }
 
   function isAcceptable(uci: string): boolean {
@@ -178,8 +182,8 @@ function renderMoveTask(
   }
 
   /** Wandelt eine Lösungsvariante in anklickbare Brett-Schritte um (Ausgangsstellung + jeder Zug). */
-  function buildSteps(uciMoves: string[] | undefined): { fen: string; san: string | null }[] {
-    const steps: { fen: string; san: string | null }[] = [{ fen: item.fen, san: null }];
+  function buildSteps(uciMoves: string[] | undefined): { fen: string; san: string | null; uci: string | null }[] {
+    const steps: { fen: string; san: string | null; uci: string | null }[] = [{ fen: item.fen, san: null, uci: null }];
     if (!uciMoves) return steps;
     const chess = new Chess(item.fen);
     for (const uci of uciMoves.slice(0, 6)) {
@@ -189,12 +193,12 @@ function renderMoveTask(
         promotion: uci.length > 4 ? uci.slice(4) : undefined,
       });
       if (!m) break;
-      steps.push({ fen: chess.fen(), san: m.san });
+      steps.push({ fen: chess.fen(), san: m.san, uci });
     }
     return steps;
   }
 
-  function finish(correct: boolean, userJudgment: MoveJudgment | null): void {
+  function finish(correct: boolean, userJudgment: MoveJudgment | null, playedUci: string): void {
     done = true;
     if (timerHandle !== null) window.clearInterval(timerHandle);
     const feedback = area.querySelector("#feedback-area")!;
@@ -230,6 +234,7 @@ function renderMoveTask(
     // interaktiv) – die Lösung wird nur auf Wunsch eingeblendet, damit der eigene Zug
     // nicht sofort vom Zurücksetzen überdeckt wird.
     board.setInteractive(false);
+    if (playedUci) board.setArrows([arrowFor(playedUci, correct ? "own" : "opponent")]);
     area.querySelector("#hint-btn")!.closest(".actions")?.remove();
     area.querySelector("#hint-box")?.remove();
 
@@ -252,6 +257,8 @@ function renderMoveTask(
     let stepIdx = 0;
     const renderStep = (): void => {
       board.setFen(steps[stepIdx].fen);
+      const stepUci = steps[stepIdx].uci;
+      if (stepUci) board.setArrows([arrowFor(stepUci, stepIdx % 2 === 1 ? "own" : "opponent")]);
       stepLabel.textContent = stepIdx === 0 ? "Ausgangsstellung" : `Zug ${stepIdx}: ${steps[stepIdx].san}`;
       (controls.querySelector("#sol-prev") as HTMLButtonElement).disabled = stepIdx === 0;
       (controls.querySelector("#sol-next") as HTMLButtonElement).disabled = stepIdx === steps.length - 1;
@@ -294,7 +301,7 @@ function renderMoveTask(
       const el = area.querySelector("#timer");
       if (el) el.textContent = String(secondsLeft);
       if (secondsLeft <= 0 && !done) {
-        finish(false, null);
+        finish(false, null, "");
       }
     }, 1000);
   }
@@ -324,7 +331,7 @@ function renderThreatTask(
   function answer(saysYes: boolean): void {
     const correct = saysYes === item.hasThreat;
     if (item.hasThreat && item.threatUci) {
-      board.setHighlights([squareFromUci(item.threatUci, "from"), squareFromUci(item.threatUci, "to")]);
+      board.setArrows([arrowFor(item.threatUci, "opponent")]);
     }
     const feedback = area.querySelector("#feedback-area")!;
     feedback.innerHTML = `
