@@ -257,8 +257,14 @@ function renderMoveTask(
     let stepIdx = 0;
     const renderStep = (): void => {
       board.setFen(steps[stepIdx].fen);
-      const stepUci = steps[stepIdx].uci;
-      if (stepUci) board.setArrows([arrowFor(stepUci, stepIdx % 2 === 1 ? "own" : "opponent")]);
+      // Zeigt von der aktuellen Stellung aus gleich die nächsten bis zu 3 Halbzüge als
+      // Pfeile auf einmal – die ganze erzwungene Folge auf einen Blick statt Klick für Klick.
+      const upcoming = steps.slice(stepIdx + 1, stepIdx + 4);
+      board.setArrows(
+        upcoming
+          .filter((s) => s.uci)
+          .map((s, i) => arrowFor(s.uci!, (stepIdx + i) % 2 === 0 ? "own" : "opponent")),
+      );
       stepLabel.textContent = stepIdx === 0 ? "Ausgangsstellung" : `Zug ${stepIdx}: ${steps[stepIdx].san}`;
       (controls.querySelector("#sol-prev") as HTMLButtonElement).disabled = stepIdx === 0;
       (controls.querySelector("#sol-next") as HTMLButtonElement).disabled = stepIdx === steps.length - 1;
