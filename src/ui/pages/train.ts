@@ -8,6 +8,8 @@ import { ERROR_LABELS } from "../../stats/homeStats";
 import { ERROR_EXPLANATIONS } from "../../content/errorExplanations";
 import { uciLineToSan, escapeHtml } from "../format";
 import { squareFromUci } from "../../analysis/hanging";
+import { describeMove, judgeUserMove, type MoveJudgment } from "../../training/moveExplain";
+import { DEFAULT_THRESHOLDS } from "../../types";
 import type { TrainingItem } from "../../types";
 
 const TIMED_SECONDS = 15;
@@ -150,9 +152,27 @@ function renderMoveTask(
     orientation: item.mover,
     onMove: (move) => {
       if (done) return;
-      finish(isAcceptable(move.uci));
+      void handleMove(move.uci);
     },
   });
+
+  async function handleMove(uci: string): Promise<void> {
+    const correct = isAcceptable(uci);
+    if (correct) {
+      finish(true, null);
+      return;
+    }
+    done = true; // sperrt weitere Klicks, während die Auswertung läuft
+    const feedback = area.querySelector("#feedback-area")!;
+    feedback.innerHTML = `<p class="stat-line">Werte deinen Zug aus...</p>`;
+    let judgment: MoveJudgment | null = null;
+    try {
+      judgment = await judgeUserMove(getEngine(), item.fen, uci, item.mover, DEFAULT_THRESHOLDS.fastNodes);
+    } catch {
+      judgment = null;
+    }
+    finish(false, judgment);
+  }
 
   function isAcceptable(uci: string): boolean {
     return (item.acceptableUci ?? []).some((a) => a.slice(0, 4) === uci.slice(0, 4) && a.slice(4) === uci.slice(4));
@@ -175,16 +195,31 @@ function renderMoveTask(
     return steps;
   }
 
-  function finish(correct: boolean): void {
+  function finish(correct: boolean, userJudgment: MoveJudgment | null): void {
     done = true;
     if (timerHandle !== null) window.clearInterval(timerHandle);
     const feedback = area.querySelector("#feedback-area")!;
     const expl = item.errorType ? ERROR_EXPLANATIONS[item.errorType] : null;
+    const solutionFirstUci = (item.solutionPv ?? item.acceptableUci)?.[0];
+    const solutionDescription = solutionFirstUci ? describeMove(item.fen, solutionFirstUci) : null;
+
+    const myMoveHtml =
+      !correct && userJudgment
+        ? `<p class="feedback-explain"><strong>Dein Zug:</strong> ${escapeHtml(userJudgment.description)}</p>
+           <p class="stat-line">Das kostet dich etwa ${Math.max(0, Math.round(userJudgment.winProbLoss))} Prozentpunkte Gewinnwahrscheinlichkeit.</p>
+           ${
+             userJudgment.opponentReply
+               ? `<p class="feedback-explain">Der Gegner kann danach antworten: ${escapeHtml(userJudgment.opponentReply)}</p>`
+               : ""
+           }`
+        : "";
+    const betterMoveHtml = !correct && solutionDescription
+      ? `<p class="feedback-explain"><strong>Besser:</strong> ${escapeHtml(solutionDescription)}</p>`
+      : "";
 
     const explainHtml =
       !correct && expl
-        ? `<p class="feedback-explain">${escapeHtml(expl.wasPassiert)}</p>
-           <p class="feedback-explain"><strong>Warum es Punkte kostet:</strong> ${escapeHtml(expl.warumPunkte)}</p>
+        ? `<p class="feedback-explain"><strong>Allgemein zu diesem Fehlertyp:</strong> ${escapeHtml(expl.wasPassiert)}</p>
            <p class="feedback-rule"><strong>Denkregel:</strong> ${escapeHtml(expl.denkregel)}</p>`
         : correct && expl
           ? `<p class="feedback-rule"><strong>Denkregel, damit das sitzt:</strong> ${escapeHtml(expl.denkregel)}</p>`
@@ -194,6 +229,8 @@ function renderMoveTask(
       <div class="task-feedback ${correct ? "correct" : "wrong"}">
         <p class="feedback-title">${correct ? "Richtig!" : "Das war nicht der beste Zug."}</p>
         ${item.errorType ? `<p class="stat-line">Thema: ${ERROR_LABELS[item.errorType]}</p>` : ""}
+        ${myMoveHtml}
+        ${betterMoveHtml}
         <p class="stat-line">Geh die Lösung Zug für Zug durch (Pfeile am Brett).</p>
         ${explainHtml}
       </div>
@@ -257,7 +294,7 @@ function renderMoveTask(
       const el = area.querySelector("#timer");
       if (el) el.textContent = String(secondsLeft);
       if (secondsLeft <= 0 && !done) {
-        finish(false);
+        finish(false, null);
       }
     }, 1000);
   }
