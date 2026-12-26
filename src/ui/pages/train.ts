@@ -136,6 +136,7 @@ function renderMoveTask(
       <h2>Finde den besten Zug</h2>
       <p class="stat-line">${item.mover === "white" ? "Weiß" : "Schwarz"} am Zug${timed ? ` · noch <span id="timer">${secondsLeft}</span>s` : ""}</p>
       <div class="board-wrap"><div id="task-board"></div></div>
+      <p id="step-label" class="stat-line" hidden></p>
       <div class="actions">
         <button id="hint-btn" class="btn-secondary">Tipp</button>
       </div>
@@ -144,7 +145,7 @@ function renderMoveTask(
     </div>`;
 
   const boardEl = area.querySelector<HTMLElement>("#task-board")!;
-  const board = new ChessBoard(boardEl, item.fen, {
+  let board = new ChessBoard(boardEl, item.fen, {
     interactive: true,
     orientation: item.mover,
     onMove: (move) => {
@@ -157,11 +158,27 @@ function renderMoveTask(
     return (item.acceptableUci ?? []).some((a) => a.slice(0, 4) === uci.slice(0, 4) && a.slice(4) === uci.slice(4));
   }
 
+  /** Wandelt eine Lösungsvariante in anklickbare Brett-Schritte um (Ausgangsstellung + jeder Zug). */
+  function buildSteps(uciMoves: string[] | undefined): { fen: string; san: string | null }[] {
+    const steps: { fen: string; san: string | null }[] = [{ fen: item.fen, san: null }];
+    if (!uciMoves) return steps;
+    const chess = new Chess(item.fen);
+    for (const uci of uciMoves.slice(0, 6)) {
+      const m = chess.move({
+        from: uci.slice(0, 2),
+        to: uci.slice(2, 4),
+        promotion: uci.length > 4 ? uci.slice(4) : undefined,
+      });
+      if (!m) break;
+      steps.push({ fen: chess.fen(), san: m.san });
+    }
+    return steps;
+  }
+
   function finish(correct: boolean): void {
     done = true;
     if (timerHandle !== null) window.clearInterval(timerHandle);
     const feedback = area.querySelector("#feedback-area")!;
-    const solutionSan = uciLineToSan(item.fen, item.solutionPv ?? item.acceptableUci, 5);
     const expl = item.errorType ? ERROR_EXPLANATIONS[item.errorType] : null;
 
     const explainHtml =
@@ -177,11 +194,44 @@ function renderMoveTask(
       <div class="task-feedback ${correct ? "correct" : "wrong"}">
         <p class="feedback-title">${correct ? "Richtig!" : "Das war nicht der beste Zug."}</p>
         ${item.errorType ? `<p class="stat-line">Thema: ${ERROR_LABELS[item.errorType]}</p>` : ""}
-        <p class="stat-line">Lösung: ${escapeHtml(solutionSan)}</p>
+        <p class="stat-line">Geh die Lösung Zug für Zug durch (Pfeile am Brett).</p>
         ${explainHtml}
       </div>
-      <div class="actions"><button id="continue-btn" class="btn-primary">Weiter</button></div>`;
+      <div class="actions">
+        <button id="sol-prev" class="btn-secondary">← Zurück</button>
+        <button id="sol-next" class="btn-secondary">Weiter →</button>
+      </div>
+      <div class="actions"><button id="continue-btn" class="btn-primary">Nächste Aufgabe</button></div>`;
     feedback.querySelector("#continue-btn")!.addEventListener("click", () => onDone(correct));
+
+    // Brett auf nicht-interaktiv umschalten und die Lösung Zug für Zug anzeigbar machen.
+    area.querySelector("#hint-btn")!.closest(".actions")?.remove();
+    area.querySelector("#hint-box")?.remove();
+    board.destroy();
+    board = new ChessBoard(boardEl, item.fen, { interactive: false, orientation: item.mover });
+    const steps = buildSteps(item.solutionPv ?? item.acceptableUci);
+    const stepLabel = area.querySelector<HTMLElement>("#step-label")!;
+    stepLabel.hidden = false;
+    let stepIdx = 0;
+    const renderStep = (): void => {
+      board.setFen(steps[stepIdx].fen);
+      stepLabel.textContent = stepIdx === 0 ? "Ausgangsstellung" : `Zug ${stepIdx}: ${steps[stepIdx].san}`;
+      (feedback.querySelector("#sol-prev") as HTMLButtonElement).disabled = stepIdx === 0;
+      (feedback.querySelector("#sol-next") as HTMLButtonElement).disabled = stepIdx === steps.length - 1;
+    };
+    feedback.querySelector("#sol-prev")!.addEventListener("click", () => {
+      if (stepIdx > 0) {
+        stepIdx--;
+        renderStep();
+      }
+    });
+    feedback.querySelector("#sol-next")!.addEventListener("click", () => {
+      if (stepIdx < steps.length - 1) {
+        stepIdx++;
+        renderStep();
+      }
+    });
+    renderStep();
   }
 
   area.querySelector("#hint-btn")!.addEventListener("click", () => {
