@@ -226,22 +226,21 @@ function renderMoveTask(
         ${myMoveHtml}
         <p class="feedback-explain"><strong>${correct ? "Der Gedanke dahinter:" : "Besser – der Gedanke dahinter:"}</strong> ${escapeHtml(lineNarrative)}</p>
       </div>
-      ${canShowSolution ? `<div class="actions"><button id="show-solution-btn" class="btn-secondary">Lösung am Brett ansehen</button></div>` : ""}
       <div class="actions"><button id="continue-btn" class="btn-primary">Nächste Aufgabe</button></div>`;
     feedback.querySelector("#continue-btn")!.addEventListener("click", () => onDone(correct));
 
-    // Brett bleibt erstmal auf der eigenen gespielten Stellung stehen (nur nicht mehr
-    // interaktiv) – die Lösung wird nur auf Wunsch eingeblendet, damit der eigene Zug
-    // nicht sofort vom Zurücksetzen überdeckt wird.
     board.setInteractive(false);
-    if (playedUci) board.setArrows([arrowFor(playedUci, correct ? "own" : "opponent")]);
     area.querySelector("#hint-btn")!.closest(".actions")?.remove();
     area.querySelector("#hint-box")?.remove();
 
-    feedback.querySelector("#show-solution-btn")?.addEventListener("click", (e) => {
-      (e.currentTarget as HTMLButtonElement).closest(".actions")!.remove();
+    // Die Lösungsvariante mit den Pfeilen für die erzwungene Folge wird sofort gezeigt,
+    // ohne Extra-Klick – der eigene Zug ist über den Text ("Dein Zug: ...") und das Brett
+    // während des Ziehens selbst schon sichtbar gewesen.
+    if (canShowSolution) {
       showSolutionStepper();
-    });
+    } else if (playedUci) {
+      board.setArrows([arrowFor(playedUci, correct ? "own" : "opponent")]);
+    }
   }
 
   function showSolutionStepper(): void {
