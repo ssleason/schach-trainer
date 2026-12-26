@@ -1,6 +1,7 @@
 import { Chess, type Square, type PieceSymbol, type Color } from "chess.js";
 
 const FILES = ["a", "b", "c", "d", "e", "f", "g", "h"];
+const DRAG_THRESHOLD_PX = 6;
 
 function pieceImageSrc(color: Color, type: PieceSymbol): string {
   return `${import.meta.env.BASE_URL}pieces/${color}${type.toUpperCase()}.svg`;
@@ -12,7 +13,20 @@ export interface BoardOptions {
   onMove?: (info: { uci: string; san: string; fenAfter: string }) => void;
 }
 
-/** Einfaches, abhängigkeitsfreies Schachbrett (DOM/CSS) mit Touch-Bedienung per Tippen. */
+interface DragCandidate {
+  square: Square;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  moved: boolean;
+  isOwnPiece: boolean;
+}
+
+/**
+ * Einfaches, abhängigkeitsfreies Schachbrett (DOM/CSS). Unterstützt sowohl Ziehen
+ * (Drag-and-drop per Maus/Touch, wie auf Chess.com) als auch Antippen (zuerst Figur,
+ * dann Zielfeld) – je nachdem, ob sich der Finger/Zeiger merklich bewegt hat.
+ */
 export class ChessBoard {
   private chess: Chess;
   private container: HTMLElement;
@@ -21,12 +35,20 @@ export class ChessBoard {
   private pendingPromotion: { from: Square; to: Square } | null = null;
   private highlightSquares: Set<string> = new Set();
 
+  private dragCandidate: DragCandidate | null = null;
+  private dragGhost: HTMLImageElement | null = null;
+  private dragFromSquare: Square | null = null;
+  private hoverTargetEl: HTMLElement | null = null;
+
   constructor(container: HTMLElement, fen: string, opts: BoardOptions = {}) {
     this.container = container;
     this.opts = { interactive: false, orientation: "white", ...opts };
     this.chess = new Chess(fen);
     this.container.classList.add("board");
     this.render();
+    if (this.opts.interactive) {
+      this.container.addEventListener("pointerdown", this.handlePointerDown);
+    }
   }
 
   setFen(fen: string): void {
@@ -45,6 +67,19 @@ export class ChessBoard {
     this.render();
   }
 
+  /** Schaltet Interaktivität um, ohne das Brett neu aufzubauen (behält die aktuelle Stellung). */
+  setInteractive(interactive: boolean): void {
+    if (interactive === this.opts.interactive) return;
+    this.opts.interactive = interactive;
+    if (interactive) {
+      this.container.addEventListener("pointerdown", this.handlePointerDown);
+    } else {
+      this.container.removeEventListener("pointerdown", this.handlePointerDown);
+      this.selected = null;
+      this.render();
+    }
+  }
+
   /** Markiert Felder visuell (z.B. um auf etwas hinzuweisen), ohne die Stellung zu ändern. */
   setHighlights(squares: string[]): void {
     this.highlightSquares = new Set(squares);
@@ -52,6 +87,9 @@ export class ChessBoard {
   }
 
   destroy(): void {
+    this.container.removeEventListener("pointerdown", this.handlePointerDown);
+    window.removeEventListener("pointermove", this.handlePointerMove);
+    window.removeEventListener("pointerup", this.handlePointerUp);
     this.container.innerHTML = "";
   }
 
@@ -95,18 +133,14 @@ export class ChessBoard {
         const fileLabel = row === 7 ? `<span class="coord coord-file">${files[col]}</span>` : "";
         const rankLabel = col === 7 ? `<span class="coord coord-rank">${ranks[row]}</span>` : "";
 
-        const img = piece
-          ? `<img class="piece-img" src="${pieceImageSrc(piece.color, piece.type)}" alt="${piece.color === "w" ? "Weiß" : "Schwarz"} ${piece.type}" draggable="false" />`
-          : "";
+        // Die Figur, die gerade gezogen wird, bleibt unsichtbar (der Ghost zeigt sie stattdessen).
+        const img =
+          piece && this.dragFromSquare !== sq
+            ? `<img class="piece-img" src="${pieceImageSrc(piece.color, piece.type)}" alt="${piece.color === "w" ? "Weiß" : "Schwarz"} ${piece.type}" draggable="false" />`
+            : "";
         return `<button type="button" class="${classes.join(" ")}" data-square="${sq}" aria-label="${sq}">${img}${fileLabel}${rankLabel}</button>`;
       })
       .join("");
-
-    if (this.opts.interactive) {
-      this.container.querySelectorAll<HTMLButtonElement>(".sq").forEach((el) => {
-        el.addEventListener("click", () => this.onSquareClick(el.dataset.square as Square));
-      });
-    }
 
     if (this.pendingPromotion) {
       this.renderPromotionPicker();
@@ -124,7 +158,9 @@ export class ChessBoard {
     return null;
   }
 
-  private onSquareClick(square: Square): void {
+  // --- Antippen (zuerst Figur, dann Zielfeld) ---
+
+  private selectOrMove(square: Square): void {
     if (!this.selected) {
       const piece = this.chess.get(square);
       if (piece && piece.color === this.chess.turn()) {
@@ -138,26 +174,26 @@ export class ChessBoard {
       this.render();
       return;
     }
-    const legal = this.chess.moves({ square: this.selected, verbose: true });
-    const match = legal.filter((m) => m.to === square);
-    if (match.length === 0) {
-      // Vielleicht ein anderes eigenes Stück ausgewählt.
+    if (!this.tryMove(this.selected, square)) {
+      // Kein legaler Zug auf dieses Feld – vielleicht eine andere eigene Figur gewählt.
       const piece = this.chess.get(square);
-      if (piece && piece.color === this.chess.turn()) {
-        this.selected = square;
-        this.render();
-      } else {
-        this.selected = null;
-        this.render();
-      }
-      return;
-    }
-    if (match.some((m) => m.promotion)) {
-      this.pendingPromotion = { from: this.selected, to: square };
+      this.selected = piece && piece.color === this.chess.turn() ? square : null;
       this.render();
-      return;
     }
-    this.commitMove(this.selected, square);
+  }
+
+  /** Versucht einen Zug; liefert false, wenn er nicht legal ist (inkl. Promotion-Abfrage). */
+  private tryMove(from: Square, to: Square): boolean {
+    const legal = this.chess.moves({ square: from, verbose: true });
+    const match = legal.filter((m) => m.to === to);
+    if (match.length === 0) return false;
+    if (match.some((m) => m.promotion)) {
+      this.pendingPromotion = { from, to };
+      this.render();
+      return true;
+    }
+    this.commitMove(from, to);
+    return true;
   }
 
   private commitMove(from: Square, to: Square, promotion?: string): void {
@@ -192,5 +228,113 @@ export class ChessBoard {
       btn.addEventListener("click", () => this.commitMove(from, to, btn.dataset.piece));
     });
     this.container.appendChild(overlay);
+  }
+
+  // --- Ziehen (Drag-and-drop per Maus/Touch) ---
+
+  private handlePointerDown = (e: PointerEvent): void => {
+    if (this.pendingPromotion) return;
+    const target = (e.target as HTMLElement).closest<HTMLElement>(".sq");
+    if (!target) return;
+    const square = target.dataset.square as Square;
+    const piece = this.chess.get(square);
+    this.dragCandidate = {
+      square,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      moved: false,
+      isOwnPiece: !!piece && piece.color === this.chess.turn(),
+    };
+    window.addEventListener("pointermove", this.handlePointerMove);
+    window.addEventListener("pointerup", this.handlePointerUp);
+  };
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    const c = this.dragCandidate;
+    if (!c || e.pointerId !== c.pointerId || !c.isOwnPiece) return;
+    if (!c.moved) {
+      const dx = e.clientX - c.startX;
+      const dy = e.clientY - c.startY;
+      if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+      c.moved = true;
+      this.selected = c.square;
+      this.dragFromSquare = c.square;
+      this.render();
+      this.startGhost(c.square, e.clientX, e.clientY);
+    }
+    this.moveGhost(e.clientX, e.clientY);
+    this.updateHoverTarget(e.clientX, e.clientY);
+  };
+
+  private handlePointerUp = (e: PointerEvent): void => {
+    window.removeEventListener("pointermove", this.handlePointerMove);
+    window.removeEventListener("pointerup", this.handlePointerUp);
+    const c = this.dragCandidate;
+    this.dragCandidate = null;
+    if (!c || e.pointerId !== c.pointerId) return;
+
+    if (c.moved) {
+      this.endGhost();
+      this.dragFromSquare = null;
+      const dropSquare = this.squareAtPoint(e.clientX, e.clientY);
+      this.clearHoverTarget();
+      if (dropSquare && dropSquare !== c.square && this.tryMove(c.square, dropSquare)) {
+        return;
+      }
+      this.selected = null;
+      this.render();
+      return;
+    }
+    // Keine merkliche Bewegung -> normales Antippen (Figur wählen / Zielfeld wählen).
+    if (!this.opts.interactive) return;
+    this.selectOrMove(c.square);
+  };
+
+  private squareAtPoint(x: number, y: number): Square | null {
+    const el = document.elementFromPoint(x, y)?.closest<HTMLElement>(".sq");
+    return (el?.dataset.square as Square) ?? null;
+  }
+
+  private startGhost(square: Square, x: number, y: number): void {
+    const piece = this.chess.get(square);
+    if (!piece) return;
+    const squareEl = this.container.querySelector<HTMLElement>(`.sq[data-square="${square}"]`);
+    const size = squareEl?.getBoundingClientRect().width ?? 48;
+    const ghost = document.createElement("img");
+    ghost.src = pieceImageSrc(piece.color, piece.type);
+    ghost.className = "drag-ghost";
+    ghost.style.width = `${size * 0.9}px`;
+    ghost.style.height = `${size * 0.9}px`;
+    document.body.appendChild(ghost);
+    this.dragGhost = ghost;
+    this.moveGhost(x, y);
+  }
+
+  private moveGhost(x: number, y: number): void {
+    if (!this.dragGhost) return;
+    const w = this.dragGhost.offsetWidth;
+    const h = this.dragGhost.offsetHeight;
+    this.dragGhost.style.left = `${x - w / 2}px`;
+    this.dragGhost.style.top = `${y - h / 2}px`;
+  }
+
+  private endGhost(): void {
+    this.dragGhost?.remove();
+    this.dragGhost = null;
+  }
+
+  private updateHoverTarget(x: number, y: number): void {
+    this.clearHoverTarget();
+    const sq = this.squareAtPoint(x, y);
+    if (!sq) return;
+    const el = this.container.querySelector<HTMLElement>(`.sq[data-square="${sq}"]`);
+    el?.classList.add("sq-drop-hover");
+    this.hoverTargetEl = el ?? null;
+  }
+
+  private clearHoverTarget(): void {
+    this.hoverTargetEl?.classList.remove("sq-drop-hover");
+    this.hoverTargetEl = null;
   }
 }

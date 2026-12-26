@@ -395,7 +395,20 @@ button:disabled {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  touch-action: none;
   -webkit-tap-highlight-color: transparent;
+}
+
+.sq-drop-hover {
+  box-shadow: inset 0 0 0 3px var(--accent);
+}
+
+.drag-ghost {
+  position: fixed;
+  z-index: 50;
+  pointer-events: none;
+  touch-action: none;
+  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.35));
 }
 
 .sq-light {

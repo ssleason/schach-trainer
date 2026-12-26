@@ -225,44 +225,57 @@ function renderMoveTask(
           ? `<p class="feedback-rule"><strong>Denkregel, damit das sitzt:</strong> ${escapeHtml(expl.denkregel)}</p>`
           : "";
 
+    const canShowSolution = !!(item.solutionPv ?? item.acceptableUci)?.length;
+
     feedback.innerHTML = `
       <div class="task-feedback ${correct ? "correct" : "wrong"}">
         <p class="feedback-title">${correct ? "Richtig!" : "Das war nicht der beste Zug."}</p>
         ${item.errorType ? `<p class="stat-line">Thema: ${ERROR_LABELS[item.errorType]}</p>` : ""}
         ${myMoveHtml}
         ${betterMoveHtml}
-        <p class="stat-line">Geh die Lösung Zug für Zug durch (Pfeile am Brett).</p>
         ${explainHtml}
       </div>
-      <div class="actions">
-        <button id="sol-prev" class="btn-secondary">← Zurück</button>
-        <button id="sol-next" class="btn-secondary">Weiter →</button>
-      </div>
+      ${canShowSolution ? `<div class="actions"><button id="show-solution-btn" class="btn-secondary">Lösung am Brett ansehen</button></div>` : ""}
       <div class="actions"><button id="continue-btn" class="btn-primary">Nächste Aufgabe</button></div>`;
     feedback.querySelector("#continue-btn")!.addEventListener("click", () => onDone(correct));
 
-    // Brett auf nicht-interaktiv umschalten und die Lösung Zug für Zug anzeigbar machen.
+    // Brett bleibt erstmal auf der eigenen gespielten Stellung stehen (nur nicht mehr
+    // interaktiv) – die Lösung wird nur auf Wunsch eingeblendet, damit der eigene Zug
+    // nicht sofort vom Zurücksetzen überdeckt wird.
+    board.setInteractive(false);
     area.querySelector("#hint-btn")!.closest(".actions")?.remove();
     area.querySelector("#hint-box")?.remove();
-    board.destroy();
-    board = new ChessBoard(boardEl, item.fen, { interactive: false, orientation: item.mover });
+
+    feedback.querySelector("#show-solution-btn")?.addEventListener("click", (e) => {
+      (e.currentTarget as HTMLButtonElement).closest(".actions")!.remove();
+      showSolutionStepper();
+    });
+  }
+
+  function showSolutionStepper(): void {
+    const feedback = area.querySelector("#feedback-area")!;
+    board.setFen(item.fen);
     const steps = buildSteps(item.solutionPv ?? item.acceptableUci);
     const stepLabel = area.querySelector<HTMLElement>("#step-label")!;
     stepLabel.hidden = false;
+    const controls = document.createElement("div");
+    controls.className = "actions";
+    controls.innerHTML = `<button id="sol-prev" class="btn-secondary">← Zurück</button><button id="sol-next" class="btn-secondary">Weiter →</button>`;
+    feedback.insertBefore(controls, feedback.querySelector("#continue-btn")!.closest(".actions"));
     let stepIdx = 0;
     const renderStep = (): void => {
       board.setFen(steps[stepIdx].fen);
       stepLabel.textContent = stepIdx === 0 ? "Ausgangsstellung" : `Zug ${stepIdx}: ${steps[stepIdx].san}`;
-      (feedback.querySelector("#sol-prev") as HTMLButtonElement).disabled = stepIdx === 0;
-      (feedback.querySelector("#sol-next") as HTMLButtonElement).disabled = stepIdx === steps.length - 1;
+      (controls.querySelector("#sol-prev") as HTMLButtonElement).disabled = stepIdx === 0;
+      (controls.querySelector("#sol-next") as HTMLButtonElement).disabled = stepIdx === steps.length - 1;
     };
-    feedback.querySelector("#sol-prev")!.addEventListener("click", () => {
+    controls.querySelector("#sol-prev")!.addEventListener("click", () => {
       if (stepIdx > 0) {
         stepIdx--;
         renderStep();
       }
     });
-    feedback.querySelector("#sol-next")!.addEventListener("click", () => {
+    controls.querySelector("#sol-next")!.addEventListener("click", () => {
       if (stepIdx < steps.length - 1) {
         stepIdx++;
         renderStep();
