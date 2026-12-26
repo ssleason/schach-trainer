@@ -5,10 +5,9 @@ import { refreshOwnTrainingItems, topUpLichessItems, buildDayQueue, type QueueEn
 import { applySrsAnswer } from "../../training/srs";
 import { ChessBoard } from "../chessboard";
 import { ERROR_LABELS } from "../../stats/homeStats";
-import { ERROR_EXPLANATIONS } from "../../content/errorExplanations";
 import { uciLineToSan, escapeHtml } from "../format";
 import { squareFromUci } from "../../analysis/hanging";
-import { describeMove, judgeUserMove, type MoveJudgment } from "../../training/moveExplain";
+import { describeLine, judgeUserMove, type MoveJudgment } from "../../training/moveExplain";
 import { DEFAULT_THRESHOLDS } from "../../types";
 import type { TrainingItem } from "../../types";
 
@@ -199,9 +198,9 @@ function renderMoveTask(
     done = true;
     if (timerHandle !== null) window.clearInterval(timerHandle);
     const feedback = area.querySelector("#feedback-area")!;
-    const expl = item.errorType ? ERROR_EXPLANATIONS[item.errorType] : null;
-    const solutionFirstUci = (item.solutionPv ?? item.acceptableUci)?.[0];
-    const solutionDescription = solutionFirstUci ? describeMove(item.fen, solutionFirstUci) : null;
+    const solutionUci = item.solutionPv ?? item.acceptableUci;
+    const moverColorChar = item.mover === "white" ? "w" : "b";
+    const lineNarrative = describeLine(item.fen, solutionUci, moverColorChar);
 
     const myMoveHtml =
       !correct && userJudgment
@@ -213,27 +212,15 @@ function renderMoveTask(
                : ""
            }`
         : "";
-    const betterMoveHtml = !correct && solutionDescription
-      ? `<p class="feedback-explain"><strong>Besser:</strong> ${escapeHtml(solutionDescription)}</p>`
-      : "";
 
-    const explainHtml =
-      !correct && expl
-        ? `<p class="feedback-explain"><strong>Allgemein zu diesem Fehlertyp:</strong> ${escapeHtml(expl.wasPassiert)}</p>
-           <p class="feedback-rule"><strong>Denkregel:</strong> ${escapeHtml(expl.denkregel)}</p>`
-        : correct && expl
-          ? `<p class="feedback-rule"><strong>Denkregel, damit das sitzt:</strong> ${escapeHtml(expl.denkregel)}</p>`
-          : "";
-
-    const canShowSolution = !!(item.solutionPv ?? item.acceptableUci)?.length;
+    const canShowSolution = !!solutionUci?.length;
 
     feedback.innerHTML = `
       <div class="task-feedback ${correct ? "correct" : "wrong"}">
         <p class="feedback-title">${correct ? "Richtig!" : "Das war nicht der beste Zug."}</p>
         ${item.errorType ? `<p class="stat-line">Thema: ${ERROR_LABELS[item.errorType]}</p>` : ""}
         ${myMoveHtml}
-        ${betterMoveHtml}
-        ${explainHtml}
+        <p class="feedback-explain"><strong>${correct ? "Der Gedanke dahinter:" : "Besser – der Gedanke dahinter:"}</strong> ${escapeHtml(lineNarrative)}</p>
       </div>
       ${canShowSolution ? `<div class="actions"><button id="show-solution-btn" class="btn-secondary">Lösung am Brett ansehen</button></div>` : ""}
       <div class="actions"><button id="continue-btn" class="btn-primary">Nächste Aufgabe</button></div>`;

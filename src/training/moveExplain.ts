@@ -26,8 +26,19 @@ function attacksFromSquare(fen: string, square: Square, color: "w" | "b") {
   }
 }
 
-/** Beschreibt in einem Satz, was ein einzelner Zug an dieser Stellung konkret bewirkt. */
-export function describeMove(fenBefore: string, uci: string): string {
+interface MoveFacts {
+  san: string;
+  fenAfter: string;
+  pieceName: string;
+  captured: string | null;
+  isFork: boolean;
+  forkNames: string;
+  isCheck: boolean;
+  isMate: boolean;
+}
+
+/** Ermittelt die rohen Fakten zu einem Zug (Schlagzug, Gabel, Schach, Matt) – ohne Text zu bauen. */
+function moveFacts(fenBefore: string, uci: string): MoveFacts | null {
   const chess = new Chess(fenBefore);
   const from = uci.slice(0, 2) as Square;
   const to = uci.slice(2, 4) as Square;
@@ -37,14 +48,9 @@ export function describeMove(fenBefore: string, uci: string): string {
   try {
     move = chess.move({ from, to, promotion });
   } catch {
-    return "Zug nicht auswertbar.";
+    return null;
   }
-  if (!move || !movingPiece) return "Zug nicht auswertbar.";
-
-  const parts: string[] = [];
-  if (move.captured) {
-    parts.push(`schlägt ${ACCUSATIVE[move.captured] ?? "eine Figur"}`);
-  }
+  if (!move || !movingPiece) return null;
 
   // Gabel-Erkennung: greift die gezogene Figur jetzt zwei oder mehr wertvolle Ziele an?
   // Der König selbst ist nie ein legaler Schlagzug (nur "im Schach") und zählt separat.
@@ -55,15 +61,61 @@ export function describeMove(fenBefore: string, uci: string): string {
     (m) => (VALUES[m.captured ?? "p"] ?? 0) >= 3,
   );
   const isFork = forkTargets.length >= 2 || (forkTargets.length >= 1 && inCheck);
-  if (isFork) {
-    const names = [...new Set(forkTargets.map((m) => ACCUSATIVE[m.captured!]))].join(" und ");
-    parts.push(`greift jetzt gleichzeitig ${names} an (Gabel)`);
-  }
-  if (inCheck) parts.push("gibt Schach");
-  if (chess.isCheckmate()) parts.push("setzt matt");
 
-  if (parts.length === 0) parts.push("verändert die Stellung, ohne direkt Material zu gewinnen");
-  return `${NOMINATIVE[movingPiece.type]} ${move.san}: ${parts.join(", ")}.`;
+  return {
+    san: move.san,
+    fenAfter: chess.fen(),
+    pieceName: NOMINATIVE[movingPiece.type],
+    captured: move.captured ?? null,
+    isFork,
+    forkNames: [...new Set(forkTargets.map((m) => ACCUSATIVE[m.captured!]))].join(" und "),
+    isCheck: inCheck,
+    isMate: chess.isCheckmate(),
+  };
+}
+
+function factsToSentence(f: MoveFacts): string {
+  const parts: string[] = [];
+  if (f.captured) parts.push(`schlägt ${ACCUSATIVE[f.captured] ?? "eine Figur"}`);
+  if (f.isFork) parts.push(`greift gleichzeitig ${f.forkNames} an (Gabel)`);
+  if (f.isCheck) parts.push("gibt Schach");
+  if (f.isMate) parts.push("setzt matt");
+  if (parts.length === 0) parts.push("bereitet die Stellung vor, ohne direkt Material zu gewinnen");
+  return `${f.pieceName} ${f.san}: ${parts.join(", ")}.`;
+}
+
+/** Beschreibt in einem Satz, was ein einzelner Zug an dieser Stellung konkret bewirkt. */
+export function describeMove(fenBefore: string, uci: string): string {
+  const facts = moveFacts(fenBefore, uci);
+  return facts ? factsToSentence(facts) : "Zug nicht auswertbar.";
+}
+
+/**
+ * Erzählt den vollständigen Gedanken hinter einer kurzen Zugfolge (bis zu 4 Halbzüge):
+ * was der erste Zug bewirkt, wie der Gegner darauf so gut wie gezwungen ist zu
+ * antworten, und was der eigene Folgezug danach erreicht.
+ */
+export function describeLine(fenBefore: string, uciMoves: string[] | undefined, moverColor: "w" | "b"): string {
+  if (!uciMoves || uciMoves.length === 0) return "Keine Lösungsvariante verfügbar.";
+  const sentences: string[] = [];
+  let fen = fenBefore;
+  let ownMoveIndex = 0;
+  for (let i = 0; i < Math.min(uciMoves.length, 4); i++) {
+    const facts = moveFacts(fen, uciMoves[i]);
+    if (!facts) break;
+    const isOwnMove = fen.split(" ")[1] === moverColor;
+    if (isOwnMove) {
+      ownMoveIndex++;
+      // Im Deutschen werden Substantive immer großgeschrieben, auch mitten im Satz –
+      // deshalb hier NICHT wie im Englischen üblich kleinschreiben.
+      sentences.push(ownMoveIndex === 1 ? factsToSentence(facts) : `Danach: ${factsToSentence(facts)}`);
+    } else {
+      sentences.push(`Der Gegner ist praktisch gezwungen, mit ${facts.san} zu antworten.`);
+    }
+    fen = facts.fenAfter;
+    if (facts.isMate) break;
+  }
+  return sentences.join(" ");
 }
 
 function sideToMoveOf(fen: string): "white" | "black" {

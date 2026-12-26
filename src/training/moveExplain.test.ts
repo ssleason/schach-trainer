@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { describeMove } from "./moveExplain";
+import { describeMove, describeLine } from "./moveExplain";
 
 describe("describeMove", () => {
   it("beschreibt einen einfachen Schlagzug", () => {
@@ -27,5 +27,21 @@ describe("describeMove", () => {
     const fen = "6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1";
     const text = describeMove(fen, "a1a8");
     expect(text).toContain("setzt matt");
+  });
+});
+
+describe("describeLine", () => {
+  it("erzählt eine erzwungene Zugfolge über mehrere Halbzüge", () => {
+    // Springer gabelt König und Turm nach c7+, König muss nach d8, dann Sxa8
+    const fen = "r3k3/8/8/3N4/8/8/8/4K3 w - - 0 1";
+    const text = describeLine(fen, ["d5c7", "e8d8", "c7a8"], "w");
+    expect(text).toContain("Gabel");
+    expect(text).toContain("gezwungen");
+    expect(text).toContain("Danach");
+    expect(text.toLowerCase()).toContain("schlägt den turm");
+  });
+
+  it("gibt einen Hinweistext, wenn keine Variante vorliegt", () => {
+    expect(describeLine("4k3/8/8/8/8/8/8/4K3 w - - 0 1", undefined, "w")).toContain("Keine Lösungsvariante");
   });
 });
