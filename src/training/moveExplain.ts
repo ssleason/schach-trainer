@@ -4,6 +4,14 @@ import { winPercentForSide } from "../analysis/winprob";
 
 const VALUES: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 const NOMINATIVE: Record<string, string> = { p: "Bauer", n: "Springer", b: "Läufer", r: "Turm", q: "Dame", k: "König" };
+const NOMINATIVE_MIT_ARTIKEL: Record<string, string> = {
+  p: "der Bauer",
+  n: "der Springer",
+  b: "der Läufer",
+  r: "der Turm",
+  q: "die Dame",
+  k: "der König",
+};
 const ACCUSATIVE: Record<string, string> = {
   p: "den Bauern",
   n: "den Springer",
@@ -26,24 +34,186 @@ function attacksFromSquare(fen: string, square: Square, color: "w" | "b") {
   }
 }
 
+/** Prüft, ob `square` von `defenderColor` zurückerobert werden könnte (unabhängig davon, was gerade dort steht). */
+function isDefended(fen: string, square: Square, defenderColor: "w" | "b"): boolean {
+  try {
+    const setup = new Chess(fen);
+    const attackerColor = defenderColor === "w" ? "b" : "w";
+    setup.remove(square);
+    // Platzhalter-Figur: chess.js erlaubt Schlagzüge nur auf Felder mit einer gegnerischen
+    // Figur, welcher Figurentyp dort steht, ist für die Deckungsfrage irrelevant.
+    setup.put({ type: "n", color: attackerColor }, square);
+    const parts = setup.fen().split(" ");
+    parts[1] = defenderColor;
+    const probe = new Chess(parts.join(" "));
+    return probe.moves({ verbose: true }).some((m) => m.to === square && m.flags.includes("c"));
+  } catch {
+    return false;
+  }
+}
+
+type Board = ReturnType<Chess["board"]>;
+
+function squareToRC(square: Square): [number, number] {
+  const file = square.charCodeAt(0) - 97;
+  const rank = Number(square[1]);
+  return [8 - rank, file];
+}
+
+function rcToSquare(r: number, c: number): Square {
+  return `${String.fromCharCode(97 + c)}${8 - r}` as Square;
+}
+
+const DIAGONAL = [
+  [1, 1],
+  [1, -1],
+  [-1, 1],
+  [-1, -1],
+];
+const ORTHOGONAL = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+];
+
+function slidingDirections(type: string): number[][] {
+  if (type === "b") return DIAGONAL;
+  if (type === "r") return ORTHOGONAL;
+  if (type === "q") return [...DIAGONAL, ...ORTHOGONAL];
+  return [];
+}
+
+interface PinOrSkewer {
+  type: "pin" | "skewer";
+  frontType: string;
+  behindType: string;
+}
+
+/** Sucht von einer gerade gezogenen Linienfigur aus nach Fesselung oder Spieß. */
+function detectPinOrSkewer(board: Board, attackerSquare: Square, attackerColor: "w" | "b"): PinOrSkewer | null {
+  const [r, c] = squareToRC(attackerSquare);
+  const piece = board[r][c];
+  if (!piece) return null;
+  for (const [dr, dc] of slidingDirections(piece.type)) {
+    let rr = r + dr;
+    let cc = c + dc;
+    const hits: { type: string; color: string }[] = [];
+    while (rr >= 0 && rr < 8 && cc >= 0 && cc < 8 && hits.length < 2) {
+      const occupant = board[rr][cc];
+      if (occupant) hits.push(occupant);
+      rr += dr;
+      cc += dc;
+    }
+    if (hits.length < 2) continue;
+    const [front, behind] = hits;
+    if (front.color === attackerColor || behind.color === attackerColor) continue;
+    if (front.type === "k") {
+      return { type: "skewer", frontType: front.type, behindType: behind.type };
+    }
+    if (behind.type === "k") {
+      return { type: "pin", frontType: front.type, behindType: behind.type };
+    }
+    const frontVal = VALUES[front.type] ?? 0;
+    const behindVal = VALUES[behind.type] ?? 0;
+    if (behindVal > frontVal) return { type: "pin", frontType: front.type, behindType: behind.type };
+    if (frontVal > behindVal) return { type: "skewer", frontType: front.type, behindType: behind.type };
+    // gleichwertig -> nicht eindeutig genug, um es zu benennen
+  }
+  return null;
+}
+
+interface Discovered {
+  byType: string;
+  targetType: string;
+  isCheck: boolean;
+}
+
+/** Sucht, ob eine ANDERE eigene Linienfigur durch das verlassene Feld jetzt freie Sicht auf ein Ziel hat. */
+function detectDiscovered(board: Board, from: Square, to: Square, moverColor: "w" | "b"): Discovered | null {
+  const [fr, fc] = squareToRC(from);
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const piece = board[r][c];
+      if (!piece || piece.color !== moverColor) continue;
+      if (rcToSquare(r, c) === to) continue; // das ist die gerade gezogene Figur selbst
+      for (const [dr, dc] of slidingDirections(piece.type)) {
+        let rr = r + dr;
+        let cc = c + dc;
+        let passedFrom = false;
+        while (rr >= 0 && rr < 8 && cc >= 0 && cc < 8) {
+          if (rr === fr && cc === fc) passedFrom = true;
+          const occupant = board[rr][cc];
+          if (occupant) {
+            if (passedFrom && occupant.color !== moverColor && (occupant.type === "k" || (VALUES[occupant.type] ?? 0) >= 3)) {
+              return { byType: piece.type, targetType: occupant.type, isCheck: occupant.type === "k" };
+            }
+            break;
+          }
+          rr += dr;
+          cc += dc;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+type MotifKey = "fork" | "pin" | "skewer" | "discoveredCheck" | "discoveredAttack" | "hangingCapture";
+
+interface Motif {
+  key: MotifKey;
+  satz: string; // konkrete Benennung für diesen Zug, z.B. "Gabel auf König und Turm"
+}
+
+const GRUNDREGEL: Record<MotifKey, string> = {
+  fork:
+    "Grundregel: Greift eine Figur zwei wertvolle Ziele gleichzeitig an, kann der Gegner meist nur eines davon retten – solche Doppelangriffe sind der häufigste Weg, im Blitz Material zu gewinnen.",
+  pin:
+    "Grundregel: Eine gefesselte Figur kann sich kaum wehren, ohne eine wertvollere Figur dahinter preiszugeben – greife sie ruhig weiter an, oft fällt sie am Ende ganz.",
+  skewer:
+    "Grundregel: Wird die wertvollere Figur direkt angegriffen, muss sie meist ausweichen – was dahinter steht, fällt dann oft kampflos.",
+  discoveredCheck:
+    "Grundregel: Ein Abzugsschach ist besonders stark, weil die ziehende Figur gleichzeitig eine zweite Drohung aufbaut, während der Gegner nur auf das Schach reagieren darf.",
+  discoveredAttack:
+    "Grundregel: Beim Abzug zieht eine Figur weg und gibt einer anderen eigenen Figur freie Bahn – zwei Drohungen auf einmal sind schwer zu parieren.",
+  hangingCapture:
+    "Grundregel: Eine ungedeckte Figur ist eine tickende Zeitbombe – wer nicht sofort zuschlägt, lässt dem Gegner Zeit, sie in Sicherheit zu bringen.",
+};
+
+const WAS_WENN_NICHT: Record<MotifKey, string> = {
+  fork: "Lässt du die Gabel aus, kann der Gegner eine der beiden bedrohten Figuren noch retten – dann bleibt höchstens ein kleiner statt eines großen Vorteils.",
+  pin: "Ohne den Druck auf die gefesselte Figur kann der Gegner sie später noch befreien oder zusätzlich verteidigen.",
+  skewer: "Wartest du, kann der Gegner die wertvollere Figur in Sicherheit bringen, ohne die dahinterstehende zu verlieren.",
+  discoveredCheck: "Ohne den Abzug verpufft die doppelte Drohung, und der Gegner kann sich in Ruhe gegen nur eine Gefahr verteidigen.",
+  discoveredAttack: "Ohne den Abzug bleibt es bei einer einzigen, leicht zu parierenden Drohung.",
+  hangingCapture: "Schlägst du nicht sofort zu, zieht der Gegner die Figur im nächsten Zug oft einfach in Sicherheit – die Chance ist dann weg.",
+};
+
+const MOTIF_PRIORITY: MotifKey[] = ["discoveredCheck", "fork", "skewer", "pin", "discoveredAttack", "hangingCapture"];
+
 interface MoveFacts {
   san: string;
   fenAfter: string;
   pieceName: string;
   captured: string | null;
-  isFork: boolean;
-  forkNames: string;
   isCheck: boolean;
   isMate: boolean;
+  motifs: Motif[];
 }
 
-/** Ermittelt die rohen Fakten zu einem Zug (Schlagzug, Gabel, Schach, Matt) – ohne Text zu bauen. */
+/** Ermittelt die rohen Fakten zu einem Zug (Schlagzug, Motive, Schach, Matt) – ohne Text zu bauen. */
 function moveFacts(fenBefore: string, uci: string): MoveFacts | null {
   const chess = new Chess(fenBefore);
   const from = uci.slice(0, 2) as Square;
   const to = uci.slice(2, 4) as Square;
   const promotion = uci.length > 4 ? uci.slice(4) : undefined;
   const movingPiece = chess.get(from);
+  const capturedBeforeMove = chess.get(to);
+  const wasHanging =
+    !!capturedBeforeMove && movingPiece
+      ? !isDefended(fenBefore, to, capturedBeforeMove.color)
+      : false;
   let move;
   try {
     move = chess.move({ from, to, promotion });
@@ -52,66 +222,155 @@ function moveFacts(fenBefore: string, uci: string): MoveFacts | null {
   }
   if (!move || !movingPiece) return null;
 
-  // Gabel-Erkennung: greift die gezogene Figur jetzt zwei oder mehr wertvolle Ziele an?
-  // Der König selbst ist nie ein legaler Schlagzug (nur "im Schach") und zählt separat.
-  // Nach dem Zug ist der Gegner am Zug -> fürs Prüfen der eigenen Angriffe muss das
-  // Zugrecht der Stellung künstlich zurückgedreht werden.
+  const fenAfter = chess.fen();
+  const boardAfter = chess.board();
   const inCheck = chess.inCheck();
-  const forkTargets = attacksFromSquare(chess.fen(), to, movingPiece.color).filter(
+  const motifs: Motif[] = [];
+
+  // Gabel: greift die gezogene Figur jetzt zwei oder mehr wertvolle Ziele an (König zählt
+  // über das bereits bekannte Schach mit)? Das Zugrecht muss dafür künstlich auf die
+  // ziehende Seite zurückgedreht werden, weil nach dem Zug der Gegner am Zug ist.
+  const forkTargets = attacksFromSquare(fenAfter, to, movingPiece.color).filter(
     (m) => (VALUES[m.captured ?? "p"] ?? 0) >= 3,
   );
   const isFork = forkTargets.length >= 2 || (forkTargets.length >= 1 && inCheck);
+  if (isFork) {
+    const names = [...new Set(forkTargets.map((m) => ACCUSATIVE[m.captured!]))];
+    if (inCheck) names.unshift("den König");
+    motifs.push({ key: "fork", satz: `greift gleichzeitig ${[...new Set(names)].join(" und ")} an (Gabel)` });
+  }
+
+  const pinOrSkewer = detectPinOrSkewer(boardAfter, to, movingPiece.color);
+  if (pinOrSkewer) {
+    if (pinOrSkewer.type === "pin") {
+      motifs.push({
+        key: "pin",
+        satz: `fesselt ${ACCUSATIVE[pinOrSkewer.frontType] ?? "eine Figur"} an ${
+          pinOrSkewer.behindType === "k" ? "den König" : ACCUSATIVE[pinOrSkewer.behindType]
+        } (Fesselung)`,
+      });
+    } else {
+      motifs.push({
+        key: "skewer",
+        satz: `greift ${
+          pinOrSkewer.frontType === "k" ? "den König" : ACCUSATIVE[pinOrSkewer.frontType]
+        } an, dahinter steht ${NOMINATIVE_MIT_ARTIKEL[pinOrSkewer.behindType] ?? "eine Figur"} (Spieß)`,
+      });
+    }
+  }
+
+  const discovered = detectDiscovered(boardAfter, from, to, movingPiece.color);
+  if (discovered) {
+    if (discovered.isCheck) {
+      motifs.push({ key: "discoveredCheck", satz: `legt mit dem ${NOMINATIVE[discovered.byType]} ein Abzugsschach frei` });
+    } else {
+      motifs.push({
+        key: "discoveredAttack",
+        satz: `legt mit dem ${NOMINATIVE[discovered.byType]} einen Abzug auf ${ACCUSATIVE[discovered.targetType] ?? "eine Figur"} frei`,
+      });
+    }
+  }
+
+  if (move.captured && wasHanging) {
+    motifs.push({ key: "hangingCapture", satz: `schlägt ${ACCUSATIVE[move.captured]} – die Figur war ungedeckt` });
+  }
+
+  motifs.sort((a, b) => MOTIF_PRIORITY.indexOf(a.key) - MOTIF_PRIORITY.indexOf(b.key));
 
   return {
     san: move.san,
-    fenAfter: chess.fen(),
+    fenAfter,
     pieceName: NOMINATIVE[movingPiece.type],
     captured: move.captured ?? null,
-    isFork,
-    forkNames: [...new Set(forkTargets.map((m) => ACCUSATIVE[m.captured!]))].join(" und "),
     isCheck: inCheck,
     isMate: chess.isCheckmate(),
+    motifs,
   };
 }
 
-function factsToSentence(f: MoveFacts): string {
-  const parts: string[] = [];
-  if (f.captured) parts.push(`schlägt ${ACCUSATIVE[f.captured] ?? "eine Figur"}`);
-  if (f.isFork) parts.push(`greift gleichzeitig ${f.forkNames} an (Gabel)`);
-  if (f.isCheck) parts.push("gibt Schach");
-  if (f.isMate) parts.push("setzt matt");
-  if (parts.length === 0) parts.push("bereitet die Stellung vor, ohne direkt Material zu gewinnen");
-  return `${f.pieceName} ${f.san}: ${parts.join(", ")}.`;
+interface SentenceOptions {
+  /** Grundregeln anzeigen, die zu `skip` noch nicht genannt wurden (wird dabei ergänzt). */
+  grundregelnFor?: Set<MotifKey>;
+  /** Zusätzlich einen "was wäre, wenn nicht"-Satz zum wichtigsten Motiv anhängen. */
+  mitEinsatz?: boolean;
 }
 
-/** Beschreibt in einem Satz, was ein einzelner Zug an dieser Stellung konkret bewirkt. */
+function factsToSentence(f: MoveFacts, opts: SentenceOptions = {}): string {
+  const effects: string[] = [];
+  const motifKeysInSentence = new Set(f.motifs.map((m) => m.key));
+  for (const m of f.motifs) effects.push(m.satz);
+  // Reiner Schlagzug ohne erkanntes Motiv: trotzdem benennen, sonst keine Angabe über
+  // einen simplen Materialgewinn.
+  if (f.captured && !motifKeysInSentence.has("hangingCapture")) {
+    effects.push(`schlägt ${ACCUSATIVE[f.captured] ?? "eine Figur"}`);
+  }
+  if (f.isCheck && !motifKeysInSentence.has("discoveredCheck")) {
+    effects.push("gibt Schach");
+  }
+  if (f.isMate) effects.push("setzt matt");
+  if (effects.length === 0) effects.push("bereitet die Stellung vor, ohne direkt Material zu gewinnen");
+
+  const sentences = [`${f.pieceName} ${f.san}: ${effects.join(", ")}.`];
+
+  if (opts.grundregelnFor) {
+    for (const motif of f.motifs) {
+      if (opts.grundregelnFor.has(motif.key)) continue;
+      opts.grundregelnFor.add(motif.key);
+      sentences.push(GRUNDREGEL[motif.key]);
+    }
+  }
+  if (opts.mitEinsatz && f.motifs.length > 0) {
+    sentences.push(WAS_WENN_NICHT[f.motifs[0].key]);
+  }
+  return sentences.join(" ");
+}
+
+/** Beschreibt ausführlich, was ein einzelner Zug an dieser Stellung konkret bewirkt. */
 export function describeMove(fenBefore: string, uci: string): string {
   const facts = moveFacts(fenBefore, uci);
-  return facts ? factsToSentence(facts) : "Zug nicht auswertbar.";
+  if (!facts) return "Zug nicht auswertbar.";
+  return factsToSentence(facts, { grundregelnFor: new Set(), mitEinsatz: true });
+}
+
+/** Erklärt, warum der Gegner nach einem erzwingenden Zug (fast) keine Wahl hat. */
+function erzwungenSatz(san: string, precedingFacts: MoveFacts | null): string {
+  if (precedingFacts?.isCheck) {
+    return `Der Gegner ist gezwungen, mit ${san} auf das Schach zu reagieren – jeder andere Zug lässt den eigenen König im Schach stehen.`;
+  }
+  if (precedingFacts?.motifs.some((m) => m.key === "fork")) {
+    return `Der Gegner ist so gut wie gezwungen, mit ${san} zu reagieren, sonst verliert er gleich mehr als eine Figur.`;
+  }
+  if (precedingFacts?.captured) {
+    return `Der Gegner ist praktisch gezwungen, mit ${san} zu antworten, weil sonst noch mehr Material verloren geht.`;
+  }
+  return `Der Gegner ist praktisch gezwungen, mit ${san} zu antworten.`;
 }
 
 /**
  * Erzählt den vollständigen Gedanken hinter einer kurzen Zugfolge (bis zu 4 Halbzüge):
- * was der erste Zug bewirkt, wie der Gegner darauf so gut wie gezwungen ist zu
- * antworten, und was der eigene Folgezug danach erreicht.
+ * was der erste Zug bewirkt und warum (mit Grundregel und "was wäre, wenn nicht"), wie
+ * der Gegner so gut wie gezwungen ist zu antworten und warum, und was der eigene
+ * Folgezug danach noch erreicht.
  */
 export function describeLine(fenBefore: string, uciMoves: string[] | undefined, moverColor: "w" | "b"): string {
   if (!uciMoves || uciMoves.length === 0) return "Keine Lösungsvariante verfügbar.";
   const sentences: string[] = [];
+  const explainedMotifs = new Set<MotifKey>();
   let fen = fenBefore;
   let ownMoveIndex = 0;
+  let precedingFacts: MoveFacts | null = null;
   for (let i = 0; i < Math.min(uciMoves.length, 4); i++) {
     const facts = moveFacts(fen, uciMoves[i]);
     if (!facts) break;
     const isOwnMove = fen.split(" ")[1] === moverColor;
     if (isOwnMove) {
       ownMoveIndex++;
-      // Im Deutschen werden Substantive immer großgeschrieben, auch mitten im Satz –
-      // deshalb hier NICHT wie im Englischen üblich kleinschreiben.
-      sentences.push(ownMoveIndex === 1 ? factsToSentence(facts) : `Danach: ${factsToSentence(facts)}`);
+      const sentence = factsToSentence(facts, { grundregelnFor: explainedMotifs, mitEinsatz: ownMoveIndex === 1 });
+      sentences.push(ownMoveIndex === 1 ? sentence : `Danach: ${sentence}`);
     } else {
-      sentences.push(`Der Gegner ist praktisch gezwungen, mit ${facts.san} zu antworten.`);
+      sentences.push(erzwungenSatz(facts.san, precedingFacts));
     }
+    precedingFacts = facts;
     fen = facts.fenAfter;
     if (facts.isMate) break;
   }
@@ -155,7 +414,8 @@ export interface MoveJudgment {
 /**
  * Bewertet GENAU den Zug, den die Person in der Trainingsaufgabe tatsächlich gespielt
  * hat (nicht nur "richtig/falsch"), mit einer kurzen Engine-Auswertung und einer aus
- * der Stellung abgeleiteten Beschreibung ("was macht dieser Zug konkret").
+ * der Stellung abgeleiteten, ausführlichen Beschreibung ("was macht dieser Zug konkret
+ * und nach welcher Grundregel").
  */
 export async function judgeUserMove(
   engine: StockfishEngine,

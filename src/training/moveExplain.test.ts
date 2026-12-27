@@ -28,6 +28,35 @@ describe("describeMove", () => {
     const text = describeMove(fen, "a1a8");
     expect(text).toContain("setzt matt");
   });
+
+  it("erkennt eine Fesselung (Figur vor dem eigenen König auf einer Linie)", () => {
+    // Weißer Turm zieht nach a1 und fesselt den schwarzen Springer a5 an den König a8.
+    const fen = "k7/8/8/n7/8/8/4K3/7R w - - 0 1";
+    const text = describeMove(fen, "h1a1");
+    expect(text).toContain("Fesselung");
+    expect(text).toContain("Grundregel");
+  });
+
+  it("erkennt einen Spieß (wertvollere Figur vorne wird direkt angegriffen)", () => {
+    // Weißer Turm zieht nach d1 und greift die Dame d5 an, dahinter steht der Turm d8.
+    const fen = "3rk3/8/8/3q4/8/8/8/R3K3 w - - 0 1";
+    const text = describeMove(fen, "a1d1");
+    expect(text).toContain("Spieß");
+  });
+
+  it("erkennt ein Abzugsschach (andere Figur deckt nach dem Zug den König auf)", () => {
+    // Springer zieht von d5 weg und gibt dem Turm d1 freie Sicht auf den König d8.
+    const fen = "3k4/8/8/3N4/8/8/8/3RK3 w - - 0 1";
+    const text = describeMove(fen, "d5b6");
+    expect(text).toContain("Abzugsschach");
+  });
+
+  it("erkennt eine ungedeckte (hängende) Figur beim Schlagen", () => {
+    const fen = "4k3/8/8/3n4/8/8/8/3QK3 w - - 0 1";
+    const text = describeMove(fen, "d1d5");
+    expect(text).toContain("ungedeckt");
+    expect(text).toContain("Grundregel");
+  });
 });
 
 describe("describeLine", () => {
