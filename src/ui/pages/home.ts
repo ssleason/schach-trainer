@@ -7,7 +7,7 @@ import { getBenchmark } from "../../stats/benchmark";
 import { PILLAR_EXPLANATIONS } from "../../content/pillars";
 import { hasLessonFor } from "./lesson";
 import { escapeHtml, PHASE_LABELS } from "../format";
-import { PILLAR_LABELS, PILLAR_QUESTIONS } from "../../types";
+import { PILLAR_LABELS, PILLAR_QUESTIONS, PILLAR_ORDER } from "../../types";
 import type { MaiaFindingsData, Pillar } from "../../types";
 
 function ratingStages(current: number): number[] {
@@ -215,10 +215,21 @@ export async function renderHome(container: HTMLElement): Promise<void> {
   const analyzedGamesTotal = games.filter((g) => moves.some((m) => m.gameId === g.id && m.analysisDepth));
   const notYetAnalyzed = games.length - analyzedGamesTotal.length;
 
+  const availableLessons = PILLAR_ORDER.filter((p) => hasLessonFor(p));
+  const lessonsHtml =
+    availableLessons.length > 0
+      ? `<div class="card">
+          <h2>Lektionen</h2>
+          <p>Schritt-für-Schritt-Lektionen, unabhängig von deinem aktuellen Fokus:</p>
+          <ul>${availableLessons.map((p) => `<li><a href="#/lesson/${p}">${PILLAR_LABELS[p]}</a></li>`).join("")}</ul>
+        </div>`
+      : "";
+
   container.innerHTML = `
     <h1>Mein Spielbericht</h1>
     <div class="card card-fazit"><p>${fazit}</p></div>
     ${roadmapHtml}
+    ${lessonsHtml}
     ${focusHtml}
     ${vorsprungHtml}
     ${strengthHtml}
