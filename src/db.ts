@@ -1,11 +1,11 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
-import type { GameRecord, MoveAnalysis, Thresholds, GameTag, TrainingItem, TrainingReview } from "./types";
+import type { GameRecord, MoveAnalysis, Thresholds, TrainingItem, TrainingReview } from "./types";
 import { DEFAULT_THRESHOLDS } from "./types";
 
 interface SchachTrainerDB extends DBSchema {
   games: {
     key: string;
-    value: GameRecord & { gameTags?: GameTag[] };
+    value: GameRecord;
     indexes: { "by-endTime": number };
   };
   moves: {

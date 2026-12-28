@@ -20,6 +20,7 @@ export interface GameRecord {
   myRatingAfter?: number;
   opponentRating?: number;
   importedAt: number;
+  gameTags?: GameTag[]; // vom Sofort-/Tiefen-Durchlauf berechnet, siehe analysis/gameOutcome.ts
 }
 
 export interface ClockEntry {
@@ -84,7 +85,65 @@ export type GameTag =
   | "verloren_grober_fehler"
   | "langsam_ueberspielt"
   | "gewinnstellung_verspielt"
-  | "zeit_ueberschritten";
+  | "zeit_ueberschritten"
+  | "patt_mit_vorsprung"
+  | "zeit_verloren_mit_vorsprung";
+
+// --- 8 Grundpfeiler (Umbau "Spielbericht") ---
+// Die 10 ErrorTypes bleiben die feine, intern genutzte Klassifikation. Für die Anzeige
+// wird jeder Fehler + jede Partie-Tatsache genau einem Pfeiler zugeordnet (pillars.ts).
+export type Pillar =
+  | "sicher_ziehen"
+  | "drohung_sehen"
+  | "geschenke_nehmen"
+  | "matt_und_patt"
+  | "vorsprung_heimbringen"
+  | "uhr"
+  | "guter_start"
+  | "zwingende_zuege";
+
+export const PILLAR_ORDER: Pillar[] = [
+  "sicher_ziehen",
+  "drohung_sehen",
+  "geschenke_nehmen",
+  "matt_und_patt",
+  "vorsprung_heimbringen",
+  "uhr",
+  "guter_start",
+  "zwingende_zuege",
+];
+
+export const PILLAR_LABELS: Record<Pillar, string> = {
+  sicher_ziehen: "Sicher ziehen",
+  drohung_sehen: "Drohung sehen",
+  geschenke_nehmen: "Geschenke nehmen",
+  matt_und_patt: "Matt und Patt",
+  vorsprung_heimbringen: "Vorsprung heimbringen",
+  uhr: "Die Uhr",
+  guter_start: "Guter Start",
+  zwingende_zuege: "Zwingende Züge",
+};
+
+export const PILLAR_QUESTIONS: Record<Pillar, string> = {
+  sicher_ziehen: "Kann er danach etwas umsonst schlagen?",
+  drohung_sehen: "Was will sein letzter Zug?",
+  geschenke_nehmen: "Steht bei ihm etwas ungedeckt?",
+  matt_und_patt: "Schach? Fluchtfelder? Hat er noch einen Zug?",
+  vorsprung_heimbringen: "Ich führe: tauschen, sichern, einfach mattsetzen.",
+  uhr: "Einfacher Zug schnell, kritischer Zug langsam.",
+  guter_start: "Zentrum, Leichtfiguren, Rochade.",
+  zwingende_zuege: "Schach, Schlagen, Drohen: Was muss er antworten?",
+};
+
+/** Pfeiler 1–6 haben bis ~1000 Elo Vorrang vor 7–8 (Eröffnung/tiefe Taktik kommen später). */
+export const EARLY_PRIORITY_PILLARS: Pillar[] = [
+  "sicher_ziehen",
+  "drohung_sehen",
+  "geschenke_nehmen",
+  "matt_und_patt",
+  "vorsprung_heimbringen",
+  "uhr",
+];
 
 export interface AnalysisProgress {
   gameId: string;

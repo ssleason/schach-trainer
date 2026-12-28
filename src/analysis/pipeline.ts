@@ -66,7 +66,7 @@ export async function analyzeGame(
         const result = await engine.analyze(fen, { nodes: thresholds.fastNodes, multiPv: 1 });
         posEval.set(fen, result);
       }
-      onProgress?.({ gameId, totalPlies: moves.length, analyzedPlies: i + 1, stage: "fast" });
+      onProgress?.({ gameId, totalPlies: moves.length, analyzedPlies: Math.min(i + 1, moves.length), stage: "fast" });
     }
 
     for (let i = 0; i < moves.length; i++) {

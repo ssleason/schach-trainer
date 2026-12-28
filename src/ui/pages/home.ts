@@ -1,10 +1,13 @@
-import { getMyMoves, listGames, getMetaValue, getGame } from "../../db";
-import { computeHomeFocus, pickVorsprungTheme, ERROR_LABELS, type ErrorTypeStat } from "../../stats/homeStats";
+import { getMyMoves, listGames, getMetaValue, getGame, getThresholds } from "../../db";
+import { computeHomeFocus, pickVorsprungTheme } from "../../stats/homeStats";
+import { computeReport, MIN_GAMES_FOR_FOCUS, type PillarStat } from "../../stats/report";
+import { resolvePillarFocus } from "../../stats/reportHistory";
+import { pillarOfErrorType } from "../../stats/report";
 import { getBenchmark } from "../../stats/benchmark";
-import { resolveActiveFocus } from "../../stats/progress";
-import { ERROR_EXPLANATIONS } from "../../content/errorExplanations";
+import { PILLAR_EXPLANATIONS } from "../../content/pillars";
 import { escapeHtml, PHASE_LABELS } from "../format";
-import type { MaiaFindingsData } from "../../types";
+import { PILLAR_LABELS, PILLAR_QUESTIONS } from "../../types";
+import type { MaiaFindingsData, Pillar } from "../../types";
 
 function ratingStages(current: number): number[] {
   const stages: number[] = [];
@@ -17,15 +20,81 @@ function ratingStages(current: number): number[] {
   return stages;
 }
 
+function fazitSentences(
+  wins: number,
+  losses: number,
+  draws: number,
+  stalemateWithLeadCount: number,
+  timeoutWithLeadCount: number,
+  mainFocus: PillarStat | null,
+): string {
+  const parts: string[] = [];
+  parts.push(`${wins} Siege, ${losses} Niederlagen, ${draws} Remis in deinen importierten Partien.`);
+  const extras: string[] = [];
+  if (stalemateWithLeadCount > 0) {
+    extras.push(
+      `${stalemateWithLeadCount} Remis kamen durch Patt zustande, obwohl du im Material klar vorne warst`,
+    );
+  }
+  if (timeoutWithLeadCount > 0) {
+    extras.push(`${timeoutWithLeadCount} Niederlagen gingen durch Zeitüberschreitung verloren, obwohl du vorne lagst`);
+  }
+  if (extras.length > 0) parts.push(extras.join(", und ") + ".");
+  if (mainFocus) {
+    parts.push(
+      `Dein größter Hebel gerade: ${PILLAR_LABELS[mainFocus.pillar]} (${mainFocus.pointsLost} verschenkte Partiepunkte).`,
+    );
+  }
+  return parts.join(" ");
+}
+
+async function exampleRows(stat: PillarStat, outcomesByGame: Map<string, import("../../analysis/gameOutcome").GameOutcome>): Promise<string> {
+  const rows = await Promise.all(
+    stat.exampleGameIds.slice(0, 3).map(async (gameId) => {
+      const g = await getGame(gameId);
+      const outcome = outcomesByGame.get(gameId);
+      const dm = outcome?.decisiveMove;
+      const detail = dm
+        ? `, Zug ${dm.moveNumber} (${escapeHtml(dm.san)}, −${(dm.winProbLoss ?? 0).toFixed(0)} Prozentpunkte)`
+        : "";
+      return `<li><a href="#/game/${gameId}">${escapeHtml(g?.white ?? "")} – ${escapeHtml(g?.black ?? "")}${detail}</a></li>`;
+    }),
+  );
+  return rows.join("");
+}
+
+function pillarCardHtml(
+  stat: PillarStat,
+  title: string,
+  share: string,
+  examplesHtml: string,
+  extraNote: string,
+): string {
+  const expl = PILLAR_EXPLANATIONS[stat.pillar];
+  return `
+    <div class="card card-focus">
+      <h2>${title} (${share})</h2>
+      <p class="focus-title">${PILLAR_LABELS[stat.pillar]}</p>
+      <p>${expl.wasPassiert}</p>
+      <p><strong>Warum es Punkte kostet:</strong> ${expl.warumPunkte}</p>
+      <p class="stat-line">Hat dich ${stat.pointsLost} Partiepunkt(e) in ${stat.gamesCount} Partie(n) gekostet.</p>
+      <p><strong>Merkfrage:</strong> ${PILLAR_QUESTIONS[stat.pillar]}</p>
+      <p><strong>Denkregel für den Blitz:</strong> ${expl.denkregel}</p>
+      ${examplesHtml ? `<p><strong>Beispiele aus deinen Partien:</strong></p><ul>${examplesHtml}</ul>` : ""}
+      ${extraNote}
+    </div>`;
+}
+
 export async function renderHome(container: HTMLElement): Promise<void> {
   container.innerHTML = `<p>Lade...</p>`;
 
-  const [moves, games, rating, benchmark, maiaFindings] = await Promise.all([
+  const [moves, games, rating, benchmark, maiaFindings, thresholds] = await Promise.all([
     getMyMoves(),
     listGames(),
     getMetaValue<number>("currentBlitzRating"),
     getBenchmark(),
     getMetaValue<MaiaFindingsData>("maiaFindings"),
+    getThresholds(),
   ]);
 
   if (games.length === 0) {
@@ -38,73 +107,64 @@ export async function renderHome(container: HTMLElement): Promise<void> {
   }
 
   const currentRating = rating ?? games[0]?.myRatingAfter ?? null;
-  const result = computeHomeFocus(moves, games, currentRating, benchmark);
+  const report = computeReport(games, moves, thresholds, currentRating);
   const stages = currentRating ? ratingStages(currentRating) : [];
 
-  const analyzedGames = games.filter((g) => moves.some((m) => m.gameId === g.id && m.analysisDepth));
-  const notYetAnalyzed = games.length - analyzedGames.length;
+  const pillarDecision = await resolvePillarFocus(report.pillarStats, moves, games);
+  const mainStat = report.pillarStats.find((s) => s.pillar === pillarDecision.pillar) ?? report.mainFocus;
 
-  const focusDecision = await resolveActiveFocus(result.eligibleStats, moves, games);
-  const mf: ErrorTypeStat | undefined = result.stats.find((s) => s.type === focusDecision.focusType);
-  const comparison = mf ? result.comparisons.find((c) => c.type === mf.type) : undefined;
+  // Nur für Stärke + Benchmark-Vergleiche + Vorsprung-Thema weiterhin die bewährte,
+  // feingranulare Auswertung nutzen (unverändert – wird auch von progress.ts/queue.ts gebraucht).
+  const legacy = computeHomeFocus(moves, games, currentRating, benchmark);
+
+  const fazit = fazitSentences(
+    report.wins,
+    report.losses,
+    report.draws,
+    report.stalemateWithLeadCount,
+    report.timeoutWithLeadCount,
+    mainStat ?? null,
+  );
 
   let focusHtml = "";
-  if (!mf) {
-    focusHtml = `<div class="card"><h2>Hauptfokus</h2><p>Noch nicht genug ausgewertete Fehler (mindestens 5 gleiche Fehler nötig). Analysiere mehr Partien unter <a href="#/games">Partien</a>.</p></div>`;
+  if (report.analyzedGames < MIN_GAMES_FOR_FOCUS) {
+    focusHtml = `<div class="card"><h2>Hauptfokus</h2><p class="missing">Noch vorläufig: erst ${report.analyzedGames} von mindestens ${MIN_GAMES_FOR_FOCUS} ausgewerteten Partien. Analysiere mehr Partien unter <a href="#/games">Partien</a>, damit der Fokus verbindlich wird.</p></div>`;
+  } else if (!mainStat) {
+    focusHtml = `<div class="card"><h2>Hauptfokus</h2><p class="missing">Bisher kein eindeutiger Hauptgrund für nicht gewonnene Partien erkennbar – gute Nachricht, aber noch zu wenig Datenbasis für eine sichere Aussage.</p></div>`;
   } else {
-    const expl = ERROR_EXPLANATIONS[mf.type];
-    const examples = moves
-      .filter((m) => m.errorType === mf.type)
-      .sort((a, b) => (b.winProbLoss ?? 0) - (a.winProbLoss ?? 0))
-      .slice(0, 3);
-    const exampleRows = await Promise.all(
-      examples.map(async (m) => {
-        const g = await getGame(m.gameId);
-        return `<li><a href="#/game/${m.gameId}">${escapeHtml(g?.white ?? "")} – ${escapeHtml(g?.black ?? "")}, Zug ${m.moveNumber} (${escapeHtml(m.san)})</a></li>`;
-      }),
-    );
-    const compareRow = comparison
-      ? `<p class="stat-line">Vergleich pro 100 Züge: ich heute ${comparison.mine.per100Moves.toFixed(1)}${
-          comparison.nextStage
-            ? ` · nächste Stufe ${comparison.nextStage.per100Moves.toFixed(1)}${comparison.nextStage.lowSample ? " (kleine Stichprobe)" : ""}`
-            : " · nächste Stufe: fehlt noch"
-        }${
-          comparison.stage2000
-            ? ` · 2000: ${comparison.stage2000.per100Moves.toFixed(1)}${comparison.stage2000.lowSample ? " (kleine Stichprobe)" : ""}`
-            : " · 2000: fehlt noch"
-        }</p>`
-      : "";
+    const examplesHtml = await exampleRows(mainStat, report.outcomesByGame);
     const gatingNote =
-      focusDecision.gamesSinceStart < 20
-        ? `<p class="stat-line">Fokus seit ${focusDecision.gamesSinceStart} von mindestens 20 Partien – wird erst danach bei klarer Verbesserung gewechselt.</p>`
+      pillarDecision.gamesSinceStart < MIN_GAMES_FOR_FOCUS
+        ? `<p class="stat-line">Fokus seit ${pillarDecision.gamesSinceStart} von mindestens ${MIN_GAMES_FOR_FOCUS} Partien – wird erst danach bei klarer Verbesserung gewechselt.</p>`
         : "";
-    const changeNote = focusDecision.suggestChangeTrainingType
-      ? `<p class="warning">Seit ${focusDecision.gamesSinceStart} Partien noch keine klare Verbesserung bei diesem Thema. Vielleicht hilft eine andere Übungsart – z.B. mehr Übertragungsaufgaben von Lichess statt eigener Fehler-Aufgaben. Das Thema selbst bleibt trotzdem der Fokus, es wurde nur noch nicht sauber gelöst.</p>`
+    const changeNote = pillarDecision.suggestChangeTrainingType
+      ? `<p class="warning">Seit ${pillarDecision.gamesSinceStart} Partien noch keine klare Verbesserung bei diesem Thema. Vielleicht hilft eine andere Übungsart statt eines Themenwechsels.</p>`
       : "";
-    focusHtml = `
-      <div class="card card-focus">
-        <h2>Dein Hauptfokus (≈ 80 % deines Trainings)</h2>
-        <p class="focus-title">${ERROR_LABELS[mf.type]}</p>
-        <p>${expl.wasPassiert}</p>
-        <p><strong>Warum es Punkte kostet:</strong> ${expl.warumPunkte}</p>
-        <p class="stat-line">Kommt bei ${mf.per100Moves.toFixed(1)} von 100 Zügen vor · durchschnittlicher Verlust ${mf.avgWinProbLoss.toFixed(0)} Prozentpunkte Gewinnwahrscheinlichkeit · ${mf.count} Beispiele in deinen Partien.</p>
-        ${compareRow}
-        <p><strong>Denkregel für den Blitz:</strong> ${expl.denkregel}</p>
-        <p><strong>Beispiele aus deinen Partien:</strong></p>
-        <ul>${exampleRows.join("")}</ul>
-        ${gatingNote}
-        ${changeNote}
-      </div>`;
+    focusHtml = pillarCardHtml(mainStat, "Dein Hauptfokus", "≈ 80 % deines Trainings", examplesHtml, gatingNote + changeNote);
   }
 
-  const vt = pickVorsprungTheme(result.eligibleStats, result.comparisons, focusDecision.focusType);
+  const vt = pickVorsprungTheme(legacy.eligibleStats, legacy.comparisons, null);
   const vorsprungHtml = vt
-    ? `<div class="card">
-        <h2>Vorsprung-Thema (≈ 20 %)</h2>
-        <p class="focus-title">${ERROR_LABELS[vt.type]}</p>
-        <p>${ERROR_EXPLANATIONS[vt.type].wasPassiert}</p>
-        <p class="stat-line">2000er machen das deutlich seltener: ${vt.comparison.stage2000!.per100Moves.toFixed(1)} statt deiner ${vt.per100Moves.toFixed(1)} pro 100 Züge${vt.comparison.stage2000!.lowSample ? " (kleine Stichprobe, mit Vorsicht lesen)" : ""}. Lohnt sich schon jetzt zu üben.</p>
-      </div>`
+    ? (() => {
+        const vtPillar: Pillar | null = pillarOfErrorType(vt.type);
+        const stat: PillarStat = {
+          pillar: vtPillar ?? mainStat?.pillar ?? "zwingende_zuege",
+          pointsLost: 0,
+          gamesCount: vt.count,
+          per100Moves: vt.per100Moves,
+          avgWinProbLoss: vt.avgWinProbLoss,
+          exampleGameIds: [],
+        };
+        const base = vtPillar
+          ? `<p>${PILLAR_EXPLANATIONS[vtPillar].wasPassiert}</p>`
+          : `<p>Kommt in deinen Partien vor und ist schon jetzt lernbar.</p>`;
+        return `<div class="card">
+          <h2>Vorsprung-Thema (≈ 20 %)</h2>
+          <p class="focus-title">${vtPillar ? PILLAR_LABELS[vtPillar] : escapeHtml(vt.type)}</p>
+          ${base}
+          <p class="stat-line">2000er machen das deutlich seltener: ${vt.comparison.stage2000!.per100Moves.toFixed(1)} statt deiner ${stat.per100Moves.toFixed(1)} pro 100 Züge${vt.comparison.stage2000!.lowSample ? " (kleine Stichprobe, mit Vorsicht lesen)" : ""}. Lohnt sich schon jetzt zu üben.</p>
+        </div>`;
+      })()
     : maiaFindings && maiaFindings.findings.length > 0
       ? `<div class="card">
           <h2>Vorsprung-Thema (≈ 20 %)</h2>
@@ -118,12 +178,29 @@ export async function renderHome(container: HTMLElement): Promise<void> {
         <p class="missing">Fehlt noch – dafür braucht es Vergleichsdaten von 2000er-Spielern. Lege unter Einstellungen Vergleichsdaten an (Skript <code>scripts/benchmark.mjs</code>) oder probiere <a href="#/maia">Maia (Phase 4)</a>.</p>
       </div>`;
 
-  const strengthHtml = result.strength
+  const strengthHtml = legacy.strength
     ? `<div class="card">
         <h2>Deine Stärke</h2>
-        <p>Im Abschnitt <strong>${PHASE_LABELS[result.strength.phase] ?? result.strength.phase}</strong> machst du die wenigsten groben Fehler: nur ${result.strength.blundersPer100.toFixed(1)} pro 100 Züge (Stichprobe: ${result.strength.sampleSize} Züge).</p>
+        <p>Im Abschnitt <strong>${PHASE_LABELS[legacy.strength.phase] ?? legacy.strength.phase}</strong> machst du die wenigsten groben Fehler: nur ${legacy.strength.blundersPer100.toFixed(1)} pro 100 Züge (Stichprobe: ${legacy.strength.sampleSize} Züge).</p>
       </div>`
     : `<div class="card"><p class="missing">Noch nicht genug Daten für eine belegte Stärke.</p></div>`;
+
+  const maxPoints = Math.max(1, ...report.pillarStats.map((s) => s.pointsLost), report.sonstigesPoints);
+  const barRows = [
+    ...report.pillarStats.map(
+      (s) =>
+        `<div class="bar-row"><span class="bar-label">${PILLAR_LABELS[s.pillar]}</span><div class="bar-track"><div class="bar-fill" style="width:${(s.pointsLost / maxPoints) * 100}%"></div></div><span class="bar-value">${s.pointsLost}</span></div>`,
+    ),
+    report.sonstigesPoints > 0
+      ? `<div class="bar-row"><span class="bar-label">Sonstiges / unklar</span><div class="bar-track"><div class="bar-fill bar-fill-muted" style="width:${(report.sonstigesPoints / maxPoints) * 100}%"></div></div><span class="bar-value">${report.sonstigesPoints}</span></div>`
+      : "",
+  ].join("");
+  const diagramHtml = `
+    <div class="card">
+      <h2>Wo deine Punkte hingehen</h2>
+      ${barRows || '<p class="missing">Noch keine ausgewerteten, nicht gewonnenen Partien.</p>'}
+      ${report.pendingGames > 0 ? `<p class="stat-line">${report.pendingGames} Partie(n) noch nicht ausgewertet.</p>` : ""}
+    </div>`;
 
   const roadmapHtml = currentRating
     ? `<div class="card">
@@ -133,17 +210,17 @@ export async function renderHome(container: HTMLElement): Promise<void> {
       </div>`
     : `<div class="card"><p class="missing">Aktuelle Wertung fehlt – bitte unter Import aktualisieren.</p></div>`;
 
-  const warningHtml = result.sampleSizeWarning
-    ? `<p class="warning">Noch wenig Datenbasis (${moves.filter((m) => m.analysisDepth).length} ausgewertete Züge) – Einschätzungen können sich noch deutlich ändern.</p>`
-    : "";
+  const analyzedGamesTotal = games.filter((g) => moves.some((m) => m.gameId === g.id && m.analysisDepth));
+  const notYetAnalyzed = games.length - analyzedGamesTotal.length;
 
   container.innerHTML = `
-    <h1>Mein nächster Schritt</h1>
+    <h1>Mein Spielbericht</h1>
+    <div class="card card-fazit"><p>${fazit}</p></div>
     ${roadmapHtml}
     ${focusHtml}
     ${vorsprungHtml}
     ${strengthHtml}
-    ${warningHtml}
+    ${diagramHtml}
     <p><a href="#/train" class="btn-primary btn-link">Heute trainieren</a></p>
     <p>
       <a href="#/progress">Fortschritt über Zeit →</a> ·

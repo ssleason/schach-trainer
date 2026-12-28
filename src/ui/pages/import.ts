@@ -1,11 +1,14 @@
 import { importRecentBlitzGames, getCurrentBlitzRating } from "../../chesscom";
-import { getMetaValue, setMetaValue, saveGame, saveMoves, gameExists, exportBackup, importBackup } from "../../db";
+import { getMetaValue, setMetaValue, saveGame, saveMoves, gameExists, exportBackup, importBackup, listGames, getMoves } from "../../db";
 import { splitPgnGames, parseSingleGame, toGameRecord } from "../../pgn";
 import { requestPersistence } from "../../db";
+import { analyzeGame } from "../../analysis/pipeline";
 import { escapeHtml } from "../format";
 
 const USERNAME_KEY = "chesscomUsername";
 const DEFAULT_USERNAME = "charts1freestlye";
+
+let allAnalyzePaused = false;
 
 export async function renderImport(container: HTMLElement): Promise<void> {
   const username = (await getMetaValue<string>(USERNAME_KEY)) ?? DEFAULT_USERNAME;
@@ -14,14 +17,25 @@ export async function renderImport(container: HTMLElement): Promise<void> {
   container.innerHTML = `
     <h1>Import</h1>
 
-    <div class="card">
-      <h2>Chess.com</h2>
+    <div class="card card-focus">
+      <h2>Alles auf einmal</h2>
       <label>Benutzername
         <input id="username" type="text" value="${escapeHtml(username)}" />
       </label>
+      <p class="stat-line">Holt deine aktuelle Wertung, lädt neue Partien und wertet danach automatisch alle noch
+      unanalysierten Partien aus (neueste zuerst). Lässt sich jederzeit pausieren und später fortsetzen.</p>
       <div class="actions">
-        <button id="fetch-rating" class="btn-secondary">Aktuelle Wertung holen</button>
-        <button id="import-btn" class="btn-primary">Letzte 100 gewertete Blitzpartien importieren</button>
+        <button id="all-in-one-btn" class="btn-primary">Neue Partien holen und auswerten</button>
+        <button id="all-in-one-pause" class="btn-secondary" hidden>Pause</button>
+      </div>
+      <div id="all-in-one-out"></div>
+    </div>
+
+    <div class="card">
+      <h2>Chess.com (einzeln)</h2>
+      <div class="actions">
+        <button id="fetch-rating" class="btn-secondary">Nur aktuelle Wertung holen</button>
+        <button id="import-btn" class="btn-secondary">Nur letzte 100 gewertete Blitzpartien importieren</button>
       </div>
       <div id="rating-out"></div>
       <div id="import-out"></div>
@@ -50,6 +64,76 @@ export async function renderImport(container: HTMLElement): Promise<void> {
 
   const usernameInput = container.querySelector<HTMLInputElement>("#username")!;
   usernameInput.addEventListener("change", () => setMetaValue(USERNAME_KEY, usernameInput.value.trim()));
+
+  container.querySelector("#all-in-one-btn")!.addEventListener("click", async (e) => {
+    const trigger = e.currentTarget as HTMLButtonElement;
+    const out = container.querySelector("#all-in-one-out")!;
+    const pauseBtn = container.querySelector<HTMLButtonElement>("#all-in-one-pause")!;
+    allAnalyzePaused = false;
+    trigger.disabled = true;
+    pauseBtn.hidden = false;
+    pauseBtn.onclick = () => {
+      allAnalyzePaused = true;
+      pauseBtn.disabled = true;
+    };
+
+    const uname = usernameInput.value.trim();
+    out.textContent = "Hole aktuelle Wertung...";
+    try {
+      const rating = await getCurrentBlitzRating(uname);
+      if (rating !== null) await setMetaValue("currentBlitzRating", rating);
+    } catch {
+      // Wertung ist nur eine Zusatzinfo – ein Fehler hier soll den Import nicht blockieren.
+    }
+
+    out.textContent = "Importiere neue Partien...";
+    let imported = 0;
+    try {
+      const result = await importRecentBlitzGames(uname, {
+        limit: 100,
+        allowedBaseSeconds: [180, 300],
+        onProgress: (p) => {
+          out.textContent = `${p.monthsChecked} Monat(e) geprüft, ${p.gamesFound} passende Partien gefunden...`;
+        },
+      });
+      imported = result.imported.length;
+    } catch (err) {
+      out.textContent = `Fehler beim Import: ${(err as Error).message}`;
+      trigger.disabled = false;
+      pauseBtn.hidden = true;
+      return;
+    }
+
+    out.textContent = `${imported} neue Partie(n) importiert. Werte jetzt aus...`;
+    const games = await listGames(); // neueste zuerst
+    let doneCount = 0;
+    for (const g of games) {
+      if (allAnalyzePaused) {
+        out.textContent = `Pausiert bei Partie ${doneCount + 1} von ${games.length}.`;
+        break;
+      }
+      const existing = await getMoves(g.id);
+      if (existing.length > 0 && existing.every((m) => m.analysisDepth !== null)) {
+        doneCount++;
+        continue;
+      }
+      await analyzeGame(
+        g.id,
+        (p) => {
+          const pct = p.totalPlies > 0 ? Math.round((p.analyzedPlies / p.totalPlies) * 100) : 0;
+          out.textContent = `Partie ${doneCount + 1} von ${games.length}: ${p.stage === "fast" ? `Schnelldurchlauf ${pct}%` : p.stage === "deep" ? `Vertiefung ${pct}%` : "fertig"}`;
+        },
+        () => allAnalyzePaused,
+      );
+      doneCount++;
+    }
+    if (!allAnalyzePaused) {
+      out.innerHTML = `<p>${imported} neue Partie(n) importiert, ${doneCount} von ${games.length} Partien ausgewertet.</p><p><a href="#/">Zum Spielbericht →</a></p>`;
+    }
+    trigger.disabled = false;
+    pauseBtn.hidden = true;
+    pauseBtn.disabled = false;
+  });
 
   container.querySelector("#fetch-rating")!.addEventListener("click", async () => {
     const out = container.querySelector("#rating-out")!;
