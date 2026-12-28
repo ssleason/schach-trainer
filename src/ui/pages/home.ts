@@ -5,6 +5,7 @@ import { resolvePillarFocus } from "../../stats/reportHistory";
 import { pillarOfErrorType } from "../../stats/report";
 import { getBenchmark } from "../../stats/benchmark";
 import { PILLAR_EXPLANATIONS } from "../../content/pillars";
+import { hasLessonFor } from "./lesson";
 import { escapeHtml, PHASE_LABELS } from "../format";
 import { PILLAR_LABELS, PILLAR_QUESTIONS } from "../../types";
 import type { MaiaFindingsData, Pillar } from "../../types";
@@ -81,6 +82,7 @@ function pillarCardHtml(
       <p><strong>Merkfrage:</strong> ${PILLAR_QUESTIONS[stat.pillar]}</p>
       <p><strong>Denkregel für den Blitz:</strong> ${expl.denkregel}</p>
       ${examplesHtml ? `<p><strong>Beispiele aus deinen Partien:</strong></p><ul>${examplesHtml}</ul>` : ""}
+      ${hasLessonFor(stat.pillar) ? `<div class="actions"><a href="#/lesson/${stat.pillar}" class="btn-primary">Das lernen</a></div>` : ""}
       ${extraNote}
     </div>`;
 }

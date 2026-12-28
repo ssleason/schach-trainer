@@ -5,6 +5,7 @@ import { renderGames } from "./pages/games";
 import { renderGameDetail } from "./pages/gameDetail";
 import { renderGameReview } from "./pages/gameReview";
 import { renderTrain } from "./pages/train";
+import { renderLesson } from "./pages/lesson";
 import { renderReview } from "./pages/review";
 import { renderSettings } from "./pages/settings";
 import { renderProgress } from "./pages/progress";
@@ -45,6 +46,7 @@ export function mountApp(root: HTMLElement): void {
   route("/game/:id", (p) => renderGameDetail(page, p.id));
   route("/game-review/:id", (p) => renderGameReview(page, p.id));
   route("/train", () => renderTrain(page));
+  route("/lesson/:pillar", (p) => renderLesson(page, p.pillar));
   route("/review", () => renderReview(page));
   route("/progress", () => renderProgress(page));
   route("/blitz", () => renderBlitz(page));

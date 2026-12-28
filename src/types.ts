@@ -268,3 +268,41 @@ export interface FocusHistoryEntry {
   startedAt: number;
   startedAtGameCount: number; // Anzahl analysierter Partien zu dem Zeitpunkt
 }
+
+// --- Lektionen (Phase 2) ---
+
+export type LessonStepKind = "vorgemacht" | "gemeinsam" | "allein" | "im_spiel";
+
+export interface LessonTaskPosition {
+  fen: string;
+  mover: "white" | "black";
+  /** Vollständige Lösungsvariante ab `fen` (UCI). Bei "im_spiel" leer = offenes Weiterspielen. */
+  solutionUci: string[];
+  /** Zusätzlich annähernd gleich gute erste Züge (Standard: nur solutionUci[0]). */
+  acceptableUci?: string[];
+}
+
+export interface LessonStep {
+  kind: LessonStepKind;
+  intro: string;
+  position: LessonTaskPosition;
+}
+
+/**
+ * Feste 7-Schritt-Lektion je Pfeiler: Das passiert dir (aus PILLAR_EXPLANATIONS) → Die
+ * Idee → Vorgemacht → Gemeinsam → Allein → Im Spiel → Mein Vorsatz. Jede Stellung und
+ * jeder Lösungszug ist fest hinterlegt und per Test gegen chess.js geprüft (siehe
+ * content/lessons.test.ts) – keine zur Laufzeit erfundenen Behauptungen.
+ */
+export interface Lesson {
+  pillar: Pillar;
+  title: string;
+  dieIdee: string;
+  steps: LessonStep[];
+  vorsatzFrage: string;
+}
+
+export interface LessonProgressEntry {
+  completedAt: number;
+  vorsatz: string;
+}

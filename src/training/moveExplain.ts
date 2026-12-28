@@ -199,6 +199,7 @@ interface MoveFacts {
   captured: string | null;
   isCheck: boolean;
   isMate: boolean;
+  isStalemate: boolean;
   motifs: Motif[];
 }
 
@@ -284,6 +285,7 @@ function moveFacts(fenBefore: string, uci: string): MoveFacts | null {
     captured: move.captured ?? null,
     isCheck: inCheck,
     isMate: chess.isCheckmate(),
+    isStalemate: chess.isStalemate(),
     motifs,
   };
 }
@@ -308,6 +310,7 @@ function factsToSentence(f: MoveFacts, opts: SentenceOptions = {}): string {
     effects.push("gibt Schach");
   }
   if (f.isMate) effects.push("setzt matt");
+  if (f.isStalemate) effects.push("setzt den Gegner patt – die Partie endet sofort unentschieden, egal wie die Stellung vorher aussah");
   if (effects.length === 0) effects.push("bereitet die Stellung vor, ohne direkt Material zu gewinnen");
 
   const sentences = [`${f.pieceName} ${f.san}: ${effects.join(", ")}.`];
