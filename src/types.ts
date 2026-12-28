@@ -212,7 +212,9 @@ export interface TrainingItem {
 export interface TrainingReview {
   itemId: string;
   srs: SrsState;
-  history: { at: number; correct: boolean; timed: boolean }[];
+  // secondsLimit: null = ohne Zeitlimit geübt, sonst die Sekunden-Vorgabe (15 oder 5, siehe
+  // training/blitzGate.ts) – bestimmt die blitztaugliche Stufe je Pfeiler.
+  history: { at: number; correct: boolean; secondsLimit: number | null }[];
 }
 
 // --- Vergleichsdaten bis 2000 (Phase 3) ---

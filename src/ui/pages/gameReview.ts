@@ -2,6 +2,9 @@ import { getGame, getMoves } from "../../db";
 import { ChessBoard } from "../chessboard";
 import { ERROR_LABELS } from "../../stats/homeStats";
 import { ERROR_EXPLANATIONS } from "../../content/errorExplanations";
+import { markGameReviewed } from "../../training/dayPlan";
+import { pillarOfErrorType } from "../../stats/report";
+import { PILLAR_LABELS } from "../../types";
 import { formatEval, escapeHtml } from "../format";
 import type { MoveAnalysis } from "../../types";
 
@@ -120,6 +123,7 @@ export async function renderGameReview(container: HTMLElement, gameId: string): 
     revealed = true;
     renderStep();
     renderReveal(container, moves, marked);
+    void markGameReviewed(gameId);
   });
 
   renderStep();
@@ -146,8 +150,9 @@ function renderReveal(container: HTMLElement, moves: MoveAnalysis[], marked: { p
       <p>Du hast ${matches} von ${actual.length} echten Wendepunkten markiert.</p>
       ${actual
         .map((m, i) => {
+          const pillar = m.errorType ? pillarOfErrorType(m.errorType) : null;
           const errorInfo = m.errorType
-            ? `<p><strong>${ERROR_LABELS[m.errorType]}:</strong> ${ERROR_EXPLANATIONS[m.errorType].wasPassiert}</p>`
+            ? `<p><strong>${ERROR_LABELS[m.errorType]}:</strong> ${ERROR_EXPLANATIONS[m.errorType].wasPassiert}${pillar ? ` <span class="stat-line">(Pfeiler: ${PILLAR_LABELS[pillar]})</span>` : ""}</p>`
             : `<p class="missing">Kein eindeutiger Fehlertyp zugeordnet (Verlust unter der Fehler-Schwelle oder nicht eindeutig).</p>`;
           return `
           <div class="task-card">
@@ -157,5 +162,6 @@ function renderReveal(container: HTMLElement, moves: MoveAnalysis[], marked: { p
           </div>`;
         })
         .join("")}
-    </div>`;
+    </div>
+    <p><a href="#/train" class="btn-primary btn-link">Weiter im Tagesplan →</a></p>`;
 }

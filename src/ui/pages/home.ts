@@ -1,14 +1,21 @@
-import { getMyMoves, listGames, getMetaValue, getGame, getThresholds } from "../../db";
+import { getMyMoves, listGames, getMetaValue, getGame, getThresholds, listTrainingItems, getAllTrainingReviews } from "../../db";
 import { computeHomeFocus, pickVorsprungTheme } from "../../stats/homeStats";
 import { computeReport, MIN_GAMES_FOR_FOCUS, type PillarStat } from "../../stats/report";
-import { resolvePillarFocus } from "../../stats/reportHistory";
+import { resolvePillarFocus, pillarStatus, getPillarFocusHistory, type PillarStatusLevel } from "../../stats/reportHistory";
 import { pillarOfErrorType } from "../../stats/report";
 import { getBenchmark } from "../../stats/benchmark";
 import { PILLAR_EXPLANATIONS } from "../../content/pillars";
-import { hasLessonFor } from "./lesson";
+import { hasLessonFor, getLessonProgress } from "./lesson";
 import { escapeHtml, PHASE_LABELS } from "../format";
 import { PILLAR_LABELS, PILLAR_QUESTIONS, PILLAR_ORDER } from "../../types";
 import type { MaiaFindingsData, Pillar } from "../../types";
+
+const PILLAR_STATUS_LABELS: Record<PillarStatusLevel, string> = {
+  neu: "Neu",
+  verstanden: "Verstanden",
+  geuebt: "Geübt",
+  sichtbar_besser: "In Partien sichtbar besser",
+};
 
 function ratingStages(current: number): number[] {
   const stages: number[] = [];
@@ -19,6 +26,47 @@ function ratingStages(current: number): number[] {
   }
   stages.push(2000);
   return stages;
+}
+
+const ETAPPEN: { bis: number; titel: string; inhalt: string; hatInhalt: boolean }[] = [
+  {
+    bis: 800,
+    titel: "Bis 800",
+    inhalt:
+      "Die 8 Grundpfeiler (sicher ziehen, Drohungen sehen, Matt und Patt, ...) und die Grundmatts. Siehe die Lektionen oben.",
+    hatInhalt: true,
+  },
+  {
+    bis: 1200,
+    titel: "800–1200",
+    inhalt: "Einfache Taktik, guter Start in die Partie, Bauernendspiel-Grundlagen.",
+    hatInhalt: false,
+  },
+  {
+    bis: 1600,
+    titel: "1200–1600",
+    inhalt: "Taktik kombinieren, Turmendspiele, Pläne, kleines Eröffnungsrepertoire.",
+    hatInhalt: false,
+  },
+  {
+    bis: 2000,
+    titel: "1600–2000",
+    inhalt: "Rechnen, Stellungsspiel, Endspieltechnik, gezielte Vorbereitung.",
+    hatInhalt: false,
+  },
+];
+
+function etappenHtml(currentRating: number | null): string {
+  const currentIdx = currentRating !== null ? ETAPPEN.findIndex((e) => currentRating < e.bis) : -1;
+  const cards = ETAPPEN.map((e, i) => {
+    const isCurrent = i === currentIdx;
+    return `<div class="etappe-card ${isCurrent ? "etappe-current" : ""}">
+      <h3>${escapeHtml(e.titel)}${isCurrent ? ` <span class="stat-line">(aktuell)</span>` : ""}</h3>
+      <p>${escapeHtml(e.inhalt)}</p>
+      ${e.hatInhalt ? "" : `<p class="missing">Noch nicht inhaltlich ausgebaut.</p>`}
+    </div>`;
+  }).join("");
+  return `<div class="etappen-list">${cards}</div>`;
 }
 
 function fazitSentences(
@@ -115,6 +163,16 @@ export async function renderHome(container: HTMLElement): Promise<void> {
   const pillarDecision = await resolvePillarFocus(report.pillarStats, moves, games);
   const mainStat = report.pillarStats.find((s) => s.pillar === pillarDecision.pillar) ?? report.mainFocus;
 
+  // Für die Pfeiler-Status-Leiter (Neu/Verstanden/Geübt/In Partien sichtbar besser).
+  const [allItems, allReviews, lessonProgress, pillarHistory] = await Promise.all([
+    listTrainingItems(),
+    getAllTrainingReviews(),
+    getLessonProgress(),
+    getPillarFocusHistory(),
+  ]);
+  const pillarStatusOf = (p: Pillar): PillarStatusLevel =>
+    pillarStatus(p, allItems, allReviews, !!lessonProgress[p], hasLessonFor(p), pillarHistory, pillarDecision);
+
   // Nur für Stärke + Benchmark-Vergleiche + Vorsprung-Thema weiterhin die bewährte,
   // feingranulare Auswertung nutzen (unverändert – wird auch von progress.ts/queue.ts gebraucht).
   const legacy = computeHomeFocus(moves, games, currentRating, benchmark);
@@ -146,39 +204,48 @@ export async function renderHome(container: HTMLElement): Promise<void> {
   }
 
   const vt = pickVorsprungTheme(legacy.eligibleStats, legacy.comparisons, null);
-  const vorsprungHtml = vt
-    ? (() => {
-        const vtPillar: Pillar | null = pillarOfErrorType(vt.type);
-        const stat: PillarStat = {
-          pillar: vtPillar ?? mainStat?.pillar ?? "zwingende_zuege",
-          pointsLost: 0,
-          gamesCount: vt.count,
-          per100Moves: vt.per100Moves,
-          avgWinProbLoss: vt.avgWinProbLoss,
-          exampleGameIds: [],
-        };
-        const base = vtPillar
-          ? `<p>${PILLAR_EXPLANATIONS[vtPillar].wasPassiert}</p>`
-          : `<p>Kommt in deinen Partien vor und ist schon jetzt lernbar.</p>`;
-        return `<div class="card">
-          <h2>Vorsprung-Thema (≈ 20 %)</h2>
-          <p class="focus-title">${vtPillar ? PILLAR_LABELS[vtPillar] : escapeHtml(vt.type)}</p>
-          ${base}
-          <p class="stat-line">2000er machen das deutlich seltener: ${vt.comparison.stage2000!.per100Moves.toFixed(1)} statt deiner ${stat.per100Moves.toFixed(1)} pro 100 Züge${vt.comparison.stage2000!.lowSample ? " (kleine Stichprobe, mit Vorsicht lesen)" : ""}. Lohnt sich schon jetzt zu üben.</p>
-        </div>`;
-      })()
-    : maiaFindings && maiaFindings.findings.length > 0
-      ? `<div class="card">
-          <h2>Vorsprung-Thema (≈ 20 %)</h2>
-          <p>Maia-3 hat in deinen Partien Züge gefunden, die 2000er-Spieler oft spielen würden, du aber selten:</p>
-          <p class="focus-title">${escapeHtml(maiaFindings.findings[0].san)}</p>
-          <p class="stat-line">Auf deinem Niveau selten (${(maiaFindings.findings[0].myProb * 100).toFixed(0)}%), auf 2000 häufig (${(maiaFindings.findings[0].targetProb * 100).toFixed(0)}%).</p>
-          <p><a href="#/maia">Alle Fundstellen ansehen →</a></p>
-        </div>`
-      : `<div class="card">
+  // Vorsprung-Thema und "2000er sehen" (Maia) sind erst ab 1200 Wertung dran - bis dahin
+  // zählen die Grundpfeiler mehr. Bei unbekannter Wertung lieber zeigen als fälschlich
+  // verstecken.
+  const belowVorsprungGate = currentRating !== null && currentRating < 1200;
+  const vorsprungHtml = belowVorsprungGate
+    ? `<div class="card">
         <h2>Vorsprung-Thema (≈ 20 %)</h2>
-        <p class="missing">Fehlt noch – dafür braucht es Vergleichsdaten von 2000er-Spielern. Lege unter Einstellungen Vergleichsdaten an (Skript <code>scripts/benchmark.mjs</code>) oder probiere <a href="#/maia">Maia (Phase 4)</a>.</p>
-      </div>`;
+        <p class="missing">Kommt ab 1200 Wertung dazu – bis dahin zählen die Grundpfeiler mehr.</p>
+      </div>`
+    : vt
+      ? (() => {
+          const vtPillar: Pillar | null = pillarOfErrorType(vt.type);
+          const stat: PillarStat = {
+            pillar: vtPillar ?? mainStat?.pillar ?? "zwingende_zuege",
+            pointsLost: 0,
+            gamesCount: vt.count,
+            per100Moves: vt.per100Moves,
+            avgWinProbLoss: vt.avgWinProbLoss,
+            exampleGameIds: [],
+          };
+          const base = vtPillar
+            ? `<p>${PILLAR_EXPLANATIONS[vtPillar].wasPassiert}</p>`
+            : `<p>Kommt in deinen Partien vor und ist schon jetzt lernbar.</p>`;
+          return `<div class="card">
+            <h2>Vorsprung-Thema (≈ 20 %)</h2>
+            <p class="focus-title">${vtPillar ? PILLAR_LABELS[vtPillar] : escapeHtml(vt.type)}</p>
+            ${base}
+            <p class="stat-line">2000er machen das deutlich seltener: ${vt.comparison.stage2000!.per100Moves.toFixed(1)} statt deiner ${stat.per100Moves.toFixed(1)} pro 100 Züge${vt.comparison.stage2000!.lowSample ? " (kleine Stichprobe, mit Vorsicht lesen)" : ""}. Lohnt sich schon jetzt zu üben.</p>
+          </div>`;
+        })()
+      : maiaFindings && maiaFindings.findings.length > 0
+        ? `<div class="card">
+            <h2>Vorsprung-Thema (≈ 20 %)</h2>
+            <p>Maia-3 hat in deinen Partien Züge gefunden, die 2000er-Spieler oft spielen würden, du aber selten:</p>
+            <p class="focus-title">${escapeHtml(maiaFindings.findings[0].san)}</p>
+            <p class="stat-line">Auf deinem Niveau selten (${(maiaFindings.findings[0].myProb * 100).toFixed(0)}%), auf 2000 häufig (${(maiaFindings.findings[0].targetProb * 100).toFixed(0)}%).</p>
+            <p><a href="#/maia">Alle Fundstellen ansehen →</a></p>
+          </div>`
+        : `<div class="card">
+          <h2>Vorsprung-Thema (≈ 20 %)</h2>
+          <p class="missing">Fehlt noch – dafür braucht es Vergleichsdaten von 2000er-Spielern. Lege unter Einstellungen Vergleichsdaten an (Skript <code>scripts/benchmark.mjs</code>) oder probiere <a href="#/maia">Maia (Phase 4)</a>.</p>
+        </div>`;
 
   const strengthHtml = legacy.strength
     ? `<div class="card">
@@ -191,7 +258,7 @@ export async function renderHome(container: HTMLElement): Promise<void> {
   const barRows = [
     ...report.pillarStats.map(
       (s) =>
-        `<div class="bar-row"><span class="bar-label">${PILLAR_LABELS[s.pillar]}</span><div class="bar-track"><div class="bar-fill" style="width:${(s.pointsLost / maxPoints) * 100}%"></div></div><span class="bar-value">${s.pointsLost}</span></div>`,
+        `<div class="bar-row"><span class="bar-label">${PILLAR_LABELS[s.pillar]} <span class="pillar-status">${PILLAR_STATUS_LABELS[pillarStatusOf(s.pillar)]}</span></span><div class="bar-track"><div class="bar-fill" style="width:${(s.pointsLost / maxPoints) * 100}%"></div></div><span class="bar-value">${s.pointsLost}</span></div>`,
     ),
     report.sonstigesPoints > 0
       ? `<div class="bar-row"><span class="bar-label">Sonstiges / unklar</span><div class="bar-track"><div class="bar-fill bar-fill-muted" style="width:${(report.sonstigesPoints / maxPoints) * 100}%"></div></div><span class="bar-value">${report.sonstigesPoints}</span></div>`
@@ -209,6 +276,7 @@ export async function renderHome(container: HTMLElement): Promise<void> {
         <h2>Weg zu 2000 Blitz</h2>
         <p class="stat-line">Aktuell: <strong>${currentRating}</strong></p>
         <div class="roadmap">${stages.map((s) => `<span class="stage ${s === stages[0] ? "current" : ""}">${s}</span>`).join("<span class=\"arrow\">→</span>")}</div>
+        ${etappenHtml(currentRating)}
       </div>`
     : `<div class="card"><p class="missing">Aktuelle Wertung fehlt – bitte unter Import aktualisieren.</p></div>`;
 

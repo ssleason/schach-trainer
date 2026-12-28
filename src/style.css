@@ -148,6 +148,12 @@ a {
   font-size: 0.88rem;
 }
 
+.pillar-status {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
 .bar-track {
   flex: 1;
   height: 0.9rem;
@@ -229,6 +235,11 @@ a.btn-link {
   text-decoration: none;
 }
 
+.btn-primary.btn-selected {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+}
+
 button:disabled {
   opacity: 0.6;
 }
@@ -254,6 +265,33 @@ button:disabled {
   color: var(--accent-contrast);
   border-color: var(--accent);
   font-weight: 700;
+}
+
+.etappen-list {
+  display: grid;
+  gap: 0.6rem;
+  margin-top: 0.8rem;
+}
+
+.etappe-card {
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.etappe-card h3 {
+  margin: 0 0 0.3rem;
+  font-size: 0.95rem;
+}
+
+.etappe-card p {
+  margin: 0.2rem 0;
+  font-size: 0.88rem;
+}
+
+.etappe-current {
+  border-color: var(--accent);
+  border-width: 2px;
 }
 
 .arrow {

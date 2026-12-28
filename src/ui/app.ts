@@ -1,4 +1,5 @@
 import { route, startRouter } from "./router";
+import { getMetaValue } from "../db";
 import { renderHome } from "./pages/home";
 import { renderImport } from "./pages/import";
 import { renderGames } from "./pages/games";
@@ -56,4 +57,14 @@ export function mountApp(root: HTMLElement): void {
   window.addEventListener("hashchange", updateActiveNav);
   startRouter();
   updateActiveNav();
+  void applyRatingGates(root);
+}
+
+/** "2000er sehen" ist erst ab 1200 Wertung sinnvoll - bei unbekannter Wertung lieber zeigen
+ *  als fälschlich verstecken. */
+async function applyRatingGates(root: HTMLElement): Promise<void> {
+  const rating = await getMetaValue<number>("currentBlitzRating");
+  if (rating !== undefined && rating < 1200) {
+    root.querySelector<HTMLAnchorElement>('.nav a[href="#/maia"]')?.remove();
+  }
 }

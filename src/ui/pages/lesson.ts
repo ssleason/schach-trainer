@@ -297,7 +297,10 @@ export async function renderLesson(container: HTMLElement, pillarParam: string):
         container.innerHTML = `
           <h1>Lektion abgeschlossen</h1>
           <p>"${escapeHtml(lesson!.title)}" ist geschafft. Dein Vorsatz: ${vorsatz ? escapeHtml(vorsatz) : "(kein Vorsatz eingetragen)"}</p>
-          <div class="actions"><a href="#/" class="btn-primary">Zur Startseite</a></div>`;
+          <div class="actions">
+            <a href="#/train" class="btn-primary">Weiter im Tagesplan →</a>
+            <a href="#/" class="btn-secondary">Zur Startseite</a>
+          </div>`;
       })();
     });
   }

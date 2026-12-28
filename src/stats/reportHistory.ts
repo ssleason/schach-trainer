@@ -3,7 +3,7 @@
 // Läuft unter einem eigenen meta-Schlüssel, damit progress.ts/queue.ts (ErrorType-basiert)
 // unangetastet bleiben.
 import { getMetaValue, setMetaValue } from "../db";
-import type { GameRecord, MoveAnalysis, Pillar } from "../types";
+import type { GameRecord, MoveAnalysis, Pillar, TrainingItem, TrainingReview } from "../types";
 import { pillarForErrorType } from "../analysis/pillars";
 import type { PillarStat } from "./report";
 
@@ -89,4 +89,56 @@ export async function resolvePillarFocus(
     improved,
     suggestChangeTrainingType: gamesSinceStart >= GAMES_WITHOUT_IMPROVEMENT_LIMIT && improved === false,
   };
+}
+
+// --- Pfeiler-Status-Leiter: Neu -> Verstanden -> Geübt -> In Partien sichtbar besser ---
+
+export type PillarStatusLevel = "neu" | "verstanden" | "geuebt" | "sichtbar_besser";
+
+const GEUEBT_MIN_ATTEMPTS = 10;
+const GEUEBT_MIN_RATE = 0.7;
+
+/**
+ * Wurde dieser Pfeiler schon einmal zum Fokus und zeigte sich dabei eine echte Verbesserung
+ * in neuen Partien? Jeder Verlaufseintrag außer dem letzten wurde nur deshalb durch den
+ * nächsten ersetzt, weil resolvePillarFocus für ihn `improved === true` festgestellt hat
+ * (siehe oben) – das zählt als Beleg. Für den aktuellen (letzten) Eintrag wird die schon
+ * berechnete Entscheidung übernommen statt die Vergleichsrechnung zu wiederholen.
+ */
+function pillarEverImproved(pillar: Pillar, history: PillarFocusHistoryEntry[], currentDecision: PillarFocusDecision): boolean {
+  const pastEntries = history.slice(0, -1);
+  if (pastEntries.some((e) => e.pillar === pillar)) return true;
+  return currentDecision.pillar === pillar && currentDecision.improved === true;
+}
+
+export async function getPillarFocusHistory(): Promise<{ pillar: Pillar }[]> {
+  return (await getMetaValue<PillarFocusHistoryEntry[]>(KEY)) ?? [];
+}
+
+/**
+ * Status eines einzelnen Pfeilers für die Startseite. Lektions-Infos (abgeschlossen? gibt es
+ * überhaupt eine?) kommen als Parameter vom Aufrufer (lesson.ts gehört zur UI-Schicht, nicht
+ * zu stats/) – hier wird nichts über Lektionen angenommen, was nicht belegt ist.
+ */
+export function pillarStatus(
+  pillar: Pillar,
+  items: TrainingItem[],
+  reviews: TrainingReview[],
+  lessonCompleted: boolean,
+  hasLesson: boolean,
+  history: { pillar: Pillar }[],
+  currentDecision: PillarFocusDecision,
+): PillarStatusLevel {
+  if (pillarEverImproved(pillar, history as PillarFocusHistoryEntry[], currentDecision)) return "sichtbar_besser";
+
+  const itemIdsForPillar = new Set(
+    items.filter((it) => it.errorType && pillarForErrorType(it.errorType) === pillar).map((it) => it.id),
+  );
+  const relevantReviews = reviews.filter((r) => itemIdsForPillar.has(r.itemId));
+  const totalAttempts = relevantReviews.reduce((sum, r) => sum + r.history.length, 0);
+  const correctAttempts = relevantReviews.reduce((sum, r) => sum + r.history.filter((h) => h.correct).length, 0);
+
+  if (totalAttempts >= GEUEBT_MIN_ATTEMPTS && correctAttempts / totalAttempts >= GEUEBT_MIN_RATE) return "geuebt";
+  if (lessonCompleted || (!hasLesson && totalAttempts >= 1)) return "verstanden";
+  return "neu";
 }

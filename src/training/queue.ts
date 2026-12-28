@@ -14,14 +14,14 @@ import { computeHomeFocus } from "../stats/homeStats";
 import { fetchLichessTaskFor } from "./lichess";
 import type { TrainingItem, TrainingReview } from "../types";
 
-const TIME_ESTIMATE_SECONDS: Record<TrainingItem["kind"], number> = {
+export const TIME_ESTIMATE_SECONDS: Record<TrainingItem["kind"], number> = {
   own_error: 45,
   own_threat: 25,
   own_advantage: 180,
   lichess: 45,
 };
 
-const KIND_PRIORITY: TrainingItem["kind"][] = ["own_error", "own_threat", "own_advantage", "lichess"];
+export const KIND_PRIORITY: TrainingItem["kind"][] = ["own_error", "own_threat", "own_advantage", "lichess"];
 
 export interface QueueEntry {
   item: TrainingItem;
@@ -92,32 +92,39 @@ export async function findAlternativeItem(
   return candidates[0] ?? null;
 }
 
-export async function buildDayQueue(minutes: 10 | 20 | 30): Promise<QueueEntry[]> {
-  const budgetSeconds = minutes * 60;
+/** Alle fälligen Einträge (über alle Aufgabenarten), unsortiert nach Art gruppierbar. */
+export async function dueEntries(): Promise<QueueEntry[]> {
   const [items, reviews] = await Promise.all([listTrainingItems(), getAllTrainingReviews()]);
   const reviewMap = new Map(reviews.map((r) => [r.itemId, r]));
-
-  const entries: QueueEntry[] = items
+  return items
     .map((item) => ({ item, review: reviewMap.get(item.id) ?? { itemId: item.id, srs: newSrsState(), history: [] } }))
     .filter((e) => isDue(e.review.srs));
+}
 
-  // Pro Art nach Fälligkeit sortieren, eigene Stellungen zuerst in der Reihenfolge der Arten.
+/**
+ * Packt eine Liste fälliger Einträge reihum nach Art (nicht eine Art komplett leerräumen) in
+ * ein Zeitbudget, bis es voll ist. Gemeinsamer Kern für buildDayQueue() und dayPlan.ts, damit
+ * beide dieselbe Zeitschätzung je Aufgabenart nutzen.
+ */
+export function packIntoBudget(
+  entries: QueueEntry[],
+  budgetSeconds: number,
+  kindPriority: TrainingItem["kind"][] = KIND_PRIORITY,
+): QueueEntry[] {
   const byKind = new Map<TrainingItem["kind"], QueueEntry[]>();
-  for (const kind of KIND_PRIORITY) {
+  for (const kind of kindPriority) {
     byKind.set(
       kind,
       entries.filter((e) => e.item.kind === kind).sort((a, b) => a.review.srs.dueAt - b.review.srs.dueAt),
     );
   }
 
-  // Reihum durch die Arten gehen (nicht eine Art komplett leerräumen), damit eine Sitzung
-  // nicht nur aus einem einzigen Aufgabentyp besteht, selbst wenn davon sehr viele fällig sind.
   const queue: QueueEntry[] = [];
   let used = 0;
   let addedInRound = true;
   while (used < budgetSeconds && addedInRound) {
     addedInRound = false;
-    for (const kind of KIND_PRIORITY) {
+    for (const kind of kindPriority) {
       const list = byKind.get(kind)!;
       if (list.length === 0) continue;
       const cost = TIME_ESTIMATE_SECONDS[kind];
@@ -129,4 +136,9 @@ export async function buildDayQueue(minutes: 10 | 20 | 30): Promise<QueueEntry[]
     }
   }
   return queue;
+}
+
+export async function buildDayQueue(minutes: 10 | 20 | 30): Promise<QueueEntry[]> {
+  const entries = await dueEntries();
+  return packIntoBudget(entries, minutes * 60);
 }

@@ -1,17 +1,29 @@
 import { Chess, type Square } from "chess.js";
 import { getEngine } from "../../engine/client";
-import { getTrainingReview, saveTrainingReview } from "../../db";
+import {
+  getTrainingReview,
+  saveTrainingReview,
+  listGames,
+  getMyMoves,
+  getMetaValue,
+  setMetaValue,
+  getThresholds,
+} from "../../db";
 import {
   refreshOwnTrainingItems,
   topUpLichessItems,
-  buildDayQueue,
   findAlternativeItem,
   type QueueEntry,
 } from "../../training/queue";
+import { buildDayPlan, type DayPlanStep } from "../../training/dayPlan";
+import { computeBlitzStages, secondsLimitForStage, type BlitzStage } from "../../training/blitzGate";
 import { applySrsAnswer, newSrsState } from "../../training/srs";
 import { ChessBoard } from "../chessboard";
-import { ERROR_LABELS } from "../../stats/homeStats";
-import { pillarOfErrorType } from "../../stats/report";
+import { ERROR_LABELS, computeHomeFocus, pickVorsprungTheme } from "../../stats/homeStats";
+import { computeReport, pillarOfErrorType, MIN_GAMES_FOR_FOCUS } from "../../stats/report";
+import { resolvePillarFocus } from "../../stats/reportHistory";
+import { getBenchmark } from "../../stats/benchmark";
+import { hasLessonFor, getLessonProgress } from "./lesson";
 import { uciLineToSan, escapeHtml } from "../format";
 import { squareFromUci } from "../../analysis/hanging";
 import {
@@ -24,32 +36,72 @@ import {
   type StructuredExplanation,
   type MoveQuiz,
 } from "../../training/moveExplain";
-import { DEFAULT_THRESHOLDS, PILLAR_QUESTIONS } from "../../types";
-import type { TrainingItem } from "../../types";
+import { DEFAULT_THRESHOLDS, PILLAR_QUESTIONS, PILLAR_LABELS } from "../../types";
+import type { TrainingItem, Pillar } from "../../types";
 
 const TIMED_SECONDS = 15;
+const VORSATZ_KEY = "dayPlanVorsatz";
 
 function arrowFor(uci: string, kind: "own" | "opponent"): { from: Square; to: Square; kind: "own" | "opponent" } {
   return { from: uci.slice(0, 2) as Square, to: uci.slice(2, 4) as Square, kind };
 }
 
-export async function renderTrain(container: HTMLElement): Promise<void> {
-  container.innerHTML = `
-    <h1>Tagesplan</h1>
-    <p>Wie viel Zeit hast du gerade?</p>
-    <div class="actions">
-      <button class="btn-primary" data-min="10">10 Minuten</button>
-      <button class="btn-primary" data-min="20">20 Minuten</button>
-      <button class="btn-primary" data-min="30">30 Minuten</button>
-    </div>
-    <p class="stat-line">Eigene Stellungen aus deinen Partien kommen zuerst, danach passende Aufgaben aus der freien Lichess-Datenbank zu deinem aktuellen Fokus.</p>
-  `;
-  container.querySelectorAll<HTMLButtonElement>("button[data-min]").forEach((btn) => {
-    btn.addEventListener("click", () => startSession(container, Number(btn.dataset.min) as 10 | 20 | 30));
-  });
+/** Hauptfokus-Pfeiler (wie home.ts) + Vorsprung-Thema-Pfeiler, für den Tagesplan und den
+ *  "Heute lieber etwas anderes"-Umschalter. Liefert null, wo noch keine Daten reichen. */
+async function computeTodayPillars(): Promise<{ main: Pillar | null; alt: Pillar | null }> {
+  const [moves, games, rating, benchmark, thresholds] = await Promise.all([
+    getMyMoves(),
+    listGames(),
+    getMetaValue<number>("currentBlitzRating"),
+    getBenchmark(),
+    getThresholds(),
+  ]);
+  if (games.length === 0) return { main: null, alt: null };
+  const currentRating = rating ?? games[0]?.myRatingAfter ?? null;
+  const report = computeReport(games, moves, thresholds, currentRating);
+  if (report.analyzedGames < MIN_GAMES_FOR_FOCUS) return { main: null, alt: null };
+  const decision = await resolvePillarFocus(report.pillarStats, moves, games);
+  const legacy = computeHomeFocus(moves, games, currentRating, benchmark);
+  const vt = pickVorsprungTheme(legacy.eligibleStats, legacy.comparisons, null);
+  const alt = vt ? pillarOfErrorType(vt.type) : null;
+  return { main: decision.pillar, alt: alt && alt !== decision.pillar ? alt : null };
 }
 
-async function startSession(container: HTMLElement, minutes: 10 | 20 | 30): Promise<void> {
+export async function renderTrain(container: HTMLElement): Promise<void> {
+  const { main, alt } = await computeTodayPillars();
+  let chosenFocus: Pillar | null = main;
+
+  const render = (): void => {
+    container.innerHTML = `
+      <h1>Tagesplan</h1>
+      <p>Wie viel Zeit hast du gerade?</p>
+      <div class="actions">
+        <button class="btn-primary" data-min="10">10 Minuten</button>
+        <button class="btn-primary" data-min="20">20 Minuten</button>
+        <button class="btn-primary btn-selected" data-min="30">30 Minuten</button>
+      </div>
+      <p class="stat-line">Eigene Stellungen aus deinen Partien kommen zuerst, danach passende Aufgaben aus der freien Lichess-Datenbank zu deinem aktuellen Fokus.</p>
+      ${
+        chosenFocus
+          ? `<p class="stat-line">Heute im Fokus: <strong>${PILLAR_LABELS[chosenFocus]}</strong>.
+             ${alt && chosenFocus === main ? ` <a href="#" id="switch-focus">Heute lieber etwas anderes (${PILLAR_LABELS[alt]})</a>` : ""}
+             ${alt && chosenFocus !== main ? ` <a href="#" id="switch-focus">Zurück zu ${PILLAR_LABELS[main!]}</a>` : ""}</p>`
+          : ""
+      }
+    `;
+    container.querySelectorAll<HTMLButtonElement>("button[data-min]").forEach((btn) => {
+      btn.addEventListener("click", () => startSession(container, Number(btn.dataset.min) as 10 | 20 | 30, chosenFocus));
+    });
+    container.querySelector("#switch-focus")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      chosenFocus = chosenFocus === main ? alt : main;
+      render();
+    });
+  };
+  render();
+}
+
+async function startSession(container: HTMLElement, minutes: 10 | 20 | 30, focusPillar: Pillar | null): Promise<void> {
   container.innerHTML = `<p>Bereite Aufgaben vor...</p>`;
   await refreshOwnTrainingItems();
   try {
@@ -57,8 +109,12 @@ async function startSession(container: HTMLElement, minutes: 10 | 20 | 30): Prom
   } catch {
     // offline oder Lichess nicht erreichbar -> einfach ohne neue Übertragungsaufgaben weitermachen
   }
-  const queue = await buildDayQueue(minutes);
-  if (queue.length === 0) {
+  const lessonProgress = await getLessonProgress();
+  const lessonAvailableAndIncomplete = !!(focusPillar && hasLessonFor(focusPillar) && !lessonProgress[focusPillar]);
+  const steps = await buildDayPlan({ minutes, focusPillar, lessonAvailableAndIncomplete });
+
+  const hasContent = steps.some((s) => s.kind !== "vorsatz");
+  if (!hasContent) {
     container.innerHTML = `
       <h1>Tagesplan</h1>
       <p>Gerade ist nichts fällig – entweder hast du schon alles für heute gemacht, oder es gibt noch keine ausgewerteten Partien. Analysiere mehr Partien unter <a href="#/games">Partien</a>.</p>
@@ -66,21 +122,142 @@ async function startSession(container: HTMLElement, minutes: 10 | 20 | 30): Prom
     container.querySelector("#back-btn")!.addEventListener("click", () => renderTrain(container));
     return;
   }
-  runQueue(container, queue, false);
+  const blitzStages = await computeBlitzStages();
+  runSteps(container, steps, 0, { correctCount: 0, totalGraded: 0, tacticLike: [], blitzStages });
 }
 
-function runQueue(container: HTMLElement, queue: QueueEntry[], timed: boolean): void {
+interface SessionStats {
+  correctCount: number;
+  totalGraded: number;
+  tacticLike: QueueEntry[];
+  blitzStages: Partial<Record<Pillar, BlitzStage>>;
+}
+
+function secondsLimitForItem(item: TrainingItem, blitzStages: Partial<Record<Pillar, BlitzStage>>): number | null {
+  const pillar = item.errorType ? pillarOfErrorType(item.errorType) : null;
+  const stage = pillar ? blitzStages[pillar] : undefined;
+  return secondsLimitForStage(stage ?? "none");
+}
+
+/** Arbeitet den festen Tagesablauf (dayPlan.ts) Schritt für Schritt ab. */
+function runSteps(container: HTMLElement, steps: DayPlanStep[], stepIdx: number, stats: SessionStats): void {
+  if (stepIdx >= steps.length) {
+    showFinalSummary(container, stats);
+    return;
+  }
+  const step = steps[stepIdx];
+  if (step.kind === "queue") {
+    const secondsLimitFor = step.useBlitzGate ? (item: TrainingItem) => secondsLimitForItem(item, stats.blitzStages) : () => null;
+    runQueue(container, step.queue, secondsLimitFor, step.label, (correctCount, completed) => {
+      stats.correctCount += correctCount;
+      stats.totalGraded += completed.length;
+      stats.tacticLike.push(...completed.filter((e) => e.item.kind === "own_error" || e.item.kind === "lichess"));
+      runSteps(container, steps, stepIdx + 1, stats);
+    });
+  } else if (step.kind === "lesson_link") {
+    renderWaypoint(
+      container,
+      step.label,
+      "Eine Lektion erklärt dir den Gedanken dahinter in Ruhe, mit Beispielen und einer Falle zum Ausprobieren.",
+      `#/lesson/${step.pillar}`,
+      "Zur Lektion",
+      () => runSteps(container, steps, stepIdx + 1, stats),
+    );
+  } else if (step.kind === "game_review_link") {
+    renderWaypoint(
+      container,
+      step.label,
+      "Du gehst die Partie zuerst selbst durch und markierst, wo sie gekippt ist – erst danach zeigt die App die Auflösung.",
+      `#/game-review/${step.gameId}`,
+      "Zum Rückblick",
+      () => runSteps(container, steps, stepIdx + 1, stats),
+    );
+  } else {
+    renderVorsatzStep(container, () => runSteps(container, steps, stepIdx + 1, stats));
+  }
+}
+
+/** Baustein, der auf eine andere Seite verweist (Lektion/Rückblick) – mit Überspringen-Option,
+ *  da diese Seiten per Routenwechsel geöffnet werden und so den Tagesablauf unterbrechen. */
+function renderWaypoint(
+  container: HTMLElement,
+  title: string,
+  explain: string,
+  href: string,
+  linkLabel: string,
+  onSkip: () => void,
+): void {
+  container.innerHTML = `
+    <div class="card card-focus">
+      <h2>${escapeHtml(title)}</h2>
+      <p>${escapeHtml(explain)}</p>
+      <div class="actions">
+        <a href="${href}" class="btn-primary">${escapeHtml(linkLabel)}</a>
+        <button id="skip-btn" class="btn-secondary">Heute überspringen, weiter im Tagesplan</button>
+      </div>
+    </div>`;
+  container.querySelector("#skip-btn")!.addEventListener("click", onSkip);
+}
+
+function renderVorsatzStep(container: HTMLElement, onDone: () => void): void {
+  void (async () => {
+    const previous = await getMetaValue<{ text: string; at: number }>(VORSATZ_KEY);
+    container.innerHTML = `
+      <div class="card card-focus">
+        <h2>Dein Vorsatz</h2>
+        ${previous?.text ? `<p class="stat-line">Letztes Mal: "${escapeHtml(previous.text)}"</p>` : ""}
+        <p>Ein Satz für deine nächste Partie – was willst du diesmal anders machen?</p>
+        <textarea id="vorsatz-input" rows="2" style="width:100%" placeholder="Ein Satz reicht."></textarea>
+        <div class="actions"><button id="vorsatz-done-btn" class="btn-primary">Fertig</button></div>
+      </div>`;
+    container.querySelector("#vorsatz-done-btn")!.addEventListener("click", () => {
+      void (async () => {
+        const text = (container.querySelector<HTMLTextAreaElement>("#vorsatz-input")!.value ?? "").trim();
+        if (text) await setMetaValue(VORSATZ_KEY, { text, at: Date.now() });
+        onDone();
+      })();
+    });
+  })();
+}
+
+function showFinalSummary(container: HTMLElement, stats: SessionStats): void {
+  container.innerHTML = `
+    <h1>Geschafft!</h1>
+    <p>${stats.correctCount} von ${stats.totalGraded} richtig.</p>
+    <div class="actions">
+      ${
+        stats.tacticLike.length > 0
+          ? `<button id="timed-btn" class="btn-primary">Nochmal mit Zeitlimit (${TIMED_SECONDS}s pro Aufgabe)</button>`
+          : ""
+      }
+      <a href="#/" class="btn-secondary">Zur Startseite</a>
+    </div>`;
+  container.querySelector("#timed-btn")?.addEventListener("click", () => {
+    runQueue(container, stats.tacticLike, () => TIMED_SECONDS, "Mit Zeitlimit", (correctCount, completed) => {
+      showFinalSummary(container, { correctCount, totalGraded: completed.length, tacticLike: [], blitzStages: stats.blitzStages });
+    });
+  });
+}
+
+function runQueue(
+  container: HTMLElement,
+  queue: QueueEntry[],
+  secondsLimitFor: (item: TrainingItem) => number | null,
+  blockLabel: string,
+  onBlockDone: (correctCount: number, completed: QueueEntry[]) => void,
+): void {
   let idx = 0;
   let correctCount = 0;
   const completed: QueueEntry[] = [];
 
   const next = (): void => {
     if (idx >= queue.length) {
-      showSummary();
+      onBlockDone(correctCount, completed);
       return;
     }
     const entry = queue[idx];
     const reps = entry.review.srs.reps;
+    const secondsLimit = secondsLimitFor(entry.item);
     const onDone = async (cleanCorrect: boolean, hadLapse: boolean): Promise<void> => {
       correctCount += cleanCorrect ? 1 : 0;
       completed.push(entry);
@@ -89,7 +266,7 @@ function runQueue(container: HTMLElement, queue: QueueEntry[], timed: boolean): 
       await saveTrainingReview({
         itemId: entry.item.id,
         srs: newSrs,
-        history: [...review.history, { at: Date.now(), correct: cleanCorrect, timed }],
+        history: [...review.history, { at: Date.now(), correct: cleanCorrect, secondsLimit }],
       });
 
       // Wiedervorlage: nach einem Fehler kommt dieselbe Aufgabe später in dieser Runde noch
@@ -110,25 +287,7 @@ function runQueue(container: HTMLElement, queue: QueueEntry[], timed: boolean): 
       idx++;
       next();
     };
-    renderTaskCard(container, entry, idx + 1, queue.length, timed, reps, onDone);
-  };
-
-  const showSummary = (): void => {
-    const tacticLike = completed.filter((e) => e.item.kind === "own_error" || e.item.kind === "lichess");
-    container.innerHTML = `
-      <h1>Geschafft!</h1>
-      <p>${correctCount} von ${queue.length} richtig.</p>
-      <div class="actions">
-        ${
-          !timed && tacticLike.length > 0
-            ? `<button id="timed-btn" class="btn-primary">Nochmal mit Zeitlimit (${TIMED_SECONDS}s pro Aufgabe)</button>`
-            : ""
-        }
-        <a href="#/" class="btn-secondary">Zur Startseite</a>
-      </div>`;
-    container.querySelector("#timed-btn")?.addEventListener("click", () => {
-      runQueue(container, tacticLike, true);
-    });
+    renderTaskCard(container, entry, idx + 1, queue.length, blockLabel, secondsLimit, reps, onDone);
   };
 
   next();
@@ -139,22 +298,23 @@ function renderTaskCard(
   entry: QueueEntry,
   position: number,
   total: number,
-  timed: boolean,
+  blockLabel: string,
+  secondsLimit: number | null,
   reps: number,
   onDone: (cleanCorrect: boolean, hadLapse: boolean) => void,
 ): void {
   container.innerHTML = `
-    <p class="day-plan-progress">Aufgabe ${position} / ${total}</p>
+    <p class="day-plan-progress">${escapeHtml(blockLabel)} · Aufgabe ${position} / ${total}</p>
     <div id="task-area"></div>
   `;
   const area = container.querySelector<HTMLElement>("#task-area")!;
   const item = entry.item;
   if (item.kind === "own_threat") {
-    renderThreatTask(area, item, timed, (correct) => onDone(correct, false));
+    renderThreatTask(area, item, secondsLimit, (correct) => onDone(correct, false));
   } else if (item.kind === "own_advantage") {
     renderAdvantageTask(area, item, (correct) => onDone(correct, false));
   } else {
-    renderMoveTask(area, item, timed, reps, onDone);
+    renderMoveTask(area, item, secondsLimit, reps, onDone);
   }
 }
 
@@ -162,14 +322,15 @@ function renderTaskCard(
 function renderMoveTask(
   area: HTMLElement,
   item: TrainingItem,
-  timed: boolean,
+  secondsLimit: number | null,
   reps: number,
   onDone: (cleanCorrect: boolean, hadLapse: boolean) => void,
 ): void {
+  const timed = secondsLimit !== null;
   let hintLevel = 0;
   let done = false;
   let timerHandle: number | null = null;
-  let secondsLeft = TIMED_SECONDS;
+  let secondsLeft = secondsLimit ?? 0;
   let stage: "finding" | "secondAttempt" | "confirmSolution" = "finding";
 
   const solutionUci = item.solutionPv ?? item.acceptableUci;
@@ -538,7 +699,7 @@ function renderMoveTask(
 function renderThreatTask(
   area: HTMLElement,
   item: TrainingItem,
-  _timed: boolean,
+  _secondsLimit: number | null,
   onDone: (correct: boolean) => void,
 ): void {
   area.innerHTML = `
