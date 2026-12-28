@@ -1,14 +1,30 @@
 import { Chess, type Square } from "chess.js";
 import { getEngine } from "../../engine/client";
 import { getTrainingReview, saveTrainingReview } from "../../db";
-import { refreshOwnTrainingItems, topUpLichessItems, buildDayQueue, type QueueEntry } from "../../training/queue";
-import { applySrsAnswer } from "../../training/srs";
+import {
+  refreshOwnTrainingItems,
+  topUpLichessItems,
+  buildDayQueue,
+  findAlternativeItem,
+  type QueueEntry,
+} from "../../training/queue";
+import { applySrsAnswer, newSrsState } from "../../training/srs";
 import { ChessBoard } from "../chessboard";
 import { ERROR_LABELS } from "../../stats/homeStats";
+import { pillarOfErrorType } from "../../stats/report";
 import { uciLineToSan, escapeHtml } from "../format";
 import { squareFromUci } from "../../analysis/hanging";
-import { describeLine, judgeUserMove, type MoveJudgment } from "../../training/moveExplain";
-import { DEFAULT_THRESHOLDS } from "../../types";
+import {
+  describeLine,
+  judgeUserMove,
+  explainStructured,
+  quizForMove,
+  ERZWUNGEN_VS_ZUGZWANG_TEXT,
+  type MoveJudgment,
+  type StructuredExplanation,
+  type MoveQuiz,
+} from "../../training/moveExplain";
+import { DEFAULT_THRESHOLDS, PILLAR_QUESTIONS } from "../../types";
 import type { TrainingItem } from "../../types";
 
 const TIMED_SECONDS = 15;
@@ -64,20 +80,37 @@ function runQueue(container: HTMLElement, queue: QueueEntry[], timed: boolean): 
       return;
     }
     const entry = queue[idx];
-    const onDone = async (correct: boolean): Promise<void> => {
-      correctCount += correct ? 1 : 0;
+    const reps = entry.review.srs.reps;
+    const onDone = async (cleanCorrect: boolean, hadLapse: boolean): Promise<void> => {
+      correctCount += cleanCorrect ? 1 : 0;
       completed.push(entry);
       const review = (await getTrainingReview(entry.item.id)) ?? entry.review;
-      const newSrs = applySrsAnswer(review.srs, correct);
+      const newSrs = applySrsAnswer(review.srs, cleanCorrect);
       await saveTrainingReview({
         itemId: entry.item.id,
         srs: newSrs,
-        history: [...review.history, { at: Date.now(), correct, timed }],
+        history: [...review.history, { at: Date.now(), correct: cleanCorrect, timed }],
       });
+
+      // Wiedervorlage: nach einem Fehler kommt dieselbe Aufgabe später in dieser Runde noch
+      // einmal, dazu – falls vorhanden – eine ANDERE Aufgabe mit demselben Fehlertyp.
+      if (hadLapse) {
+        const reinsertAt = Math.min(queue.length, idx + 1 + 4);
+        queue.splice(reinsertAt, 0, { item: entry.item, review: { ...review, srs: newSrs } });
+        if (entry.item.errorType) {
+          const excludeIds = new Set(queue.map((e) => e.item.id));
+          const alt = await findAlternativeItem(entry.item.errorType, excludeIds);
+          if (alt) {
+            const altReview = (await getTrainingReview(alt.id)) ?? { itemId: alt.id, srs: newSrsState(), history: [] };
+            queue.push({ item: alt, review: altReview });
+          }
+        }
+      }
+
       idx++;
       next();
     };
-    renderTaskCard(container, entry, idx + 1, queue.length, timed, onDone);
+    renderTaskCard(container, entry, idx + 1, queue.length, timed, reps, onDone);
   };
 
   const showSummary = (): void => {
@@ -107,7 +140,8 @@ function renderTaskCard(
   position: number,
   total: number,
   timed: boolean,
-  onDone: (correct: boolean) => void,
+  reps: number,
+  onDone: (cleanCorrect: boolean, hadLapse: boolean) => void,
 ): void {
   container.innerHTML = `
     <p class="day-plan-progress">Aufgabe ${position} / ${total}</p>
@@ -116,11 +150,11 @@ function renderTaskCard(
   const area = container.querySelector<HTMLElement>("#task-area")!;
   const item = entry.item;
   if (item.kind === "own_threat") {
-    renderThreatTask(area, item, timed, onDone);
+    renderThreatTask(area, item, timed, (correct) => onDone(correct, false));
   } else if (item.kind === "own_advantage") {
-    renderAdvantageTask(area, item, onDone);
+    renderAdvantageTask(area, item, (correct) => onDone(correct, false));
   } else {
-    renderMoveTask(area, item, timed, onDone);
+    renderMoveTask(area, item, timed, reps, onDone);
   }
 }
 
@@ -129,12 +163,18 @@ function renderMoveTask(
   area: HTMLElement,
   item: TrainingItem,
   timed: boolean,
-  onDone: (correct: boolean) => void,
+  reps: number,
+  onDone: (cleanCorrect: boolean, hadLapse: boolean) => void,
 ): void {
   let hintLevel = 0;
   let done = false;
   let timerHandle: number | null = null;
   let secondsLeft = TIMED_SECONDS;
+  let stage: "finding" | "secondAttempt" | "confirmSolution" = "finding";
+
+  const solutionUci = item.solutionPv ?? item.acceptableUci;
+  const moverColorChar = item.mover === "white" ? "w" : "b";
+  const pillar = item.errorType ? pillarOfErrorType(item.errorType) : null;
 
   area.innerHTML = `
     <div class="task-card">
@@ -150,35 +190,25 @@ function renderMoveTask(
     </div>`;
 
   const boardEl = area.querySelector<HTMLElement>("#task-board")!;
-  let board = new ChessBoard(boardEl, item.fen, {
+  const board = new ChessBoard(boardEl, item.fen, {
     interactive: true,
     orientation: item.mover,
     onMove: (move) => {
       if (done) return;
-      void handleMove(move.uci);
+      if (stage === "finding") void handleFirstAttempt(move.uci);
+      else if (stage === "secondAttempt") void handleSecondAttempt(move.uci);
+      else handleConfirmSolution(move.uci);
     },
   });
 
-  async function handleMove(uci: string): Promise<void> {
-    const correct = isAcceptable(uci);
-    if (correct) {
-      finish(true, null, uci);
-      return;
-    }
-    done = true; // sperrt weitere Klicks, während die Auswertung läuft
-    const feedback = area.querySelector("#feedback-area")!;
-    feedback.innerHTML = `<p class="stat-line">Werte deinen Zug aus...</p>`;
-    let judgment: MoveJudgment | null = null;
-    try {
-      judgment = await judgeUserMove(getEngine(), item.fen, uci, item.mover, DEFAULT_THRESHOLDS.fastNodes);
-    } catch {
-      judgment = null;
-    }
-    finish(false, judgment, uci);
-  }
-
   function isAcceptable(uci: string): boolean {
     return (item.acceptableUci ?? []).some((a) => a.slice(0, 4) === uci.slice(0, 4) && a.slice(4) === uci.slice(4));
+  }
+
+  function applyUciLocal(fen: string, uci: string): string {
+    const chess = new Chess(fen);
+    chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci.length > 4 ? uci.slice(4) : undefined });
+    return chess.fen();
   }
 
   /** Wandelt eine Lösungsvariante in anklickbare Brett-Schritte um (Ausgangsstellung + jeder Zug). */
@@ -198,61 +228,252 @@ function renderMoveTask(
     return steps;
   }
 
-  function finish(correct: boolean, userJudgment: MoveJudgment | null, playedUci: string): void {
+  function removeHintUi(): void {
+    area.querySelector("#hint-btn")!.closest(".actions")?.remove();
+    area.querySelector("#hint-box")?.remove();
+  }
+
+  async function handleFirstAttempt(uci: string): Promise<void> {
+    if (isAcceptable(uci)) {
+      finishCorrect(uci, false);
+      return;
+    }
+    done = true; // sperrt weitere Klicks, während die Auswertung läuft
+    const feedback = area.querySelector("#feedback-area")!;
+    feedback.innerHTML = `<p class="stat-line">Werte deinen Zug aus...</p>`;
+    let judgment: MoveJudgment | null = null;
+    try {
+      judgment = await judgeUserMove(getEngine(), item.fen, uci, item.mover, DEFAULT_THRESHOLDS.fastNodes);
+    } catch {
+      judgment = null;
+    }
+    if (timed) {
+      // Zeitlimit-Modus: kein zweistufiger Ablauf, direkt auflösen (schon mal gelerntes prüfen).
+      finishWrongFinal(judgment, false);
+      return;
+    }
+    showPunishment(uci, judgment);
+  }
+
+  /** Stufe 1 bei Fehler: zeigt ZUERST nur, wie der Gegner den Zug bestraft – noch keine Lösung. */
+  function showPunishment(uci: string, judgment: MoveJudgment | null): void {
+    const feedback = area.querySelector("#feedback-area")!;
+    const fenAfterOwn = applyUciLocal(item.fen, uci);
+    let finalFen = fenAfterOwn;
+    const arrows = [arrowFor(uci, "own" as const)];
+    if (judgment?.opponentReplyUci) {
+      finalFen = applyUciLocal(fenAfterOwn, judgment.opponentReplyUci);
+      arrows.push(arrowFor(judgment.opponentReplyUci, "opponent"));
+    }
+    board.setFen(finalFen);
+    board.setArrows(arrows);
+    feedback.innerHTML = `
+      <div class="task-feedback wrong">
+        <p class="feedback-title">Schau, was dann passiert:</p>
+        ${judgment ? `<p class="feedback-explain">${escapeHtml(judgment.description)}</p>` : ""}
+        ${judgment?.opponentReply ? `<p class="feedback-explain">Der Gegner kann danach antworten: ${escapeHtml(judgment.opponentReply)}</p>` : ""}
+      </div>
+      <div class="actions"><button id="continue-btn" class="btn-primary">Weiter</button></div>`;
+    feedback.querySelector("#continue-btn")!.addEventListener("click", startSecondAttempt);
+  }
+
+  /** Stufe 2: zurück auf Anfang, Hinweis als Frage, zweiter Versuch. */
+  function startSecondAttempt(): void {
+    stage = "secondAttempt";
+    done = false;
+    board.setFen(item.fen);
+    board.setArrows([]);
+    board.setInteractive(true);
+    area.querySelector("#feedback-area")!.innerHTML = "";
+    const box = area.querySelector("#hint-box")!;
+    const question = pillar
+      ? PILLAR_QUESTIONS[pillar]
+      : "Was hat sich durch deinen letzten Zug verändert – und ist das ein Problem?";
+    box.textContent = `Zweiter Versuch – Frage: ${question}`;
+  }
+
+  async function handleSecondAttempt(uci: string): Promise<void> {
+    if (isAcceptable(uci)) {
+      finishCorrect(uci, true);
+      return;
+    }
+    done = true;
+    const feedback = area.querySelector("#feedback-area")!;
+    feedback.innerHTML = `<p class="stat-line">Werte deinen Zug aus...</p>`;
+    let judgment: MoveJudgment | null = null;
+    try {
+      judgment = await judgeUserMove(getEngine(), item.fen, uci, item.mover, DEFAULT_THRESHOLDS.fastNodes);
+    } catch {
+      judgment = null;
+    }
+    finishWrongFinal(judgment, true);
+  }
+
+  /** Stufe 3 nach dem zweiten Fehler: jetzt erst die Lösung – den ersten Zug selbst ausführen. */
+  function finishWrongFinal(judgment: MoveJudgment | null, wasSecondAttempt: boolean): void {
     done = true;
     if (timerHandle !== null) window.clearInterval(timerHandle);
     const feedback = area.querySelector("#feedback-area")!;
-    const solutionUci = item.solutionPv ?? item.acceptableUci;
-    const moverColorChar = item.mover === "white" ? "w" : "b";
-    const lineNarrative = describeLine(item.fen, solutionUci, moverColorChar);
-
-    const myMoveHtml =
-      !correct && userJudgment
-        ? `<p class="feedback-explain"><strong>Dein Zug:</strong> ${escapeHtml(userJudgment.description)}</p>
-           <p class="stat-line">Das kostet dich etwa ${Math.max(0, Math.round(userJudgment.winProbLoss))} Prozentpunkte Gewinnwahrscheinlichkeit.</p>
-           ${
-             userJudgment.opponentReply
-               ? `<p class="feedback-explain">Der Gegner kann danach antworten: ${escapeHtml(userJudgment.opponentReply)}</p>`
-               : ""
-           }`
-        : "";
-
-    const canShowSolution = !!solutionUci?.length;
-
+    const myMoveHtml = judgment
+      ? `<p class="feedback-explain"><strong>Dein Zug:</strong> ${escapeHtml(judgment.description)}</p>
+         <p class="stat-line">Das kostet dich etwa ${Math.max(0, Math.round(judgment.winProbLoss))} Prozentpunkte Gewinnwahrscheinlichkeit.</p>
+         ${judgment.opponentReply ? `<p class="feedback-explain">Der Gegner kann danach antworten: ${escapeHtml(judgment.opponentReply)}</p>` : ""}`
+      : "";
     feedback.innerHTML = `
-      <div class="task-feedback ${correct ? "correct" : "wrong"}">
-        <p class="feedback-title">${correct ? "Richtig!" : "Das war nicht der beste Zug."}</p>
+      <div class="task-feedback wrong">
+        <p class="feedback-title">${wasSecondAttempt ? "Auch beim zweiten Versuch nicht ganz." : "Das war nicht der beste Zug."}</p>
         ${item.errorType ? `<p class="stat-line">Thema: ${ERROR_LABELS[item.errorType]}</p>` : ""}
         ${myMoveHtml}
-        <p class="feedback-explain"><strong>${correct ? "Der Gedanke dahinter:" : "Besser – der Gedanke dahinter:"}</strong> ${escapeHtml(lineNarrative)}</p>
       </div>
-      <div class="actions"><button id="continue-btn" class="btn-primary">Nächste Aufgabe</button></div>`;
-    feedback.querySelector("#continue-btn")!.addEventListener("click", () => onDone(correct));
+      <div id="tail-area"></div>`;
 
+    if (!solutionUci?.length) {
+      board.setInteractive(false);
+      void resolveWithExplanation(false, false, true);
+      return;
+    }
+    if (timed) {
+      // Zeitlimit-Modus: Lösung direkt zeigen, ohne eigene Ausführung zu verlangen.
+      board.setInteractive(false);
+      void resolveWithExplanation(false, false, true);
+      return;
+    }
+    feedback.querySelector("#tail-area")!.innerHTML = `<p class="feedback-explain">Jetzt spielst du den ersten Lösungszug selbst – die markierte Figur ist der Schlüssel.</p>`;
+    board.setFen(item.fen);
+    board.setArrows([]);
+    board.setInteractive(true);
+    board.setHighlights([squareFromUci(solutionUci[0], "from")]);
+    done = false;
+    stage = "confirmSolution";
+  }
+
+  function handleConfirmSolution(uci: string): void {
+    const sol = solutionUci![0];
+    const matches = uci.slice(0, 4) === sol.slice(0, 4) && (sol.length <= 4 || uci.slice(4) === sol.slice(4));
+    if (matches) {
+      done = true;
+      board.setInteractive(false);
+      void resolveWithExplanation(false, false, true);
+      return;
+    }
+    board.setFen(item.fen);
+    board.setHighlights([squareFromUci(sol, "from")]);
+    const tail = area.querySelector("#tail-area");
+    if (tail) tail.innerHTML = `<p class="feedback-explain">Nicht ganz – schau auf das markierte Feld.</p>`;
+  }
+
+  function finishCorrect(uci: string, wasSecondAttempt: boolean): void {
+    done = true;
+    if (timerHandle !== null) window.clearInterval(timerHandle);
     board.setInteractive(false);
-    area.querySelector("#hint-btn")!.closest(".actions")?.remove();
-    area.querySelector("#hint-box")?.remove();
+    const feedback = area.querySelector("#feedback-area")!;
+    feedback.innerHTML = `
+      <div class="task-feedback correct">
+        <p class="feedback-title">${wasSecondAttempt ? "Richtig! (beim zweiten Versuch)" : "Richtig!"}</p>
+        ${item.errorType ? `<p class="stat-line">Thema: ${ERROR_LABELS[item.errorType]}</p>` : ""}
+      </div>
+      <div id="quiz-area"></div>
+      <div id="tail-area"></div>`;
 
-    // Die Lösungsvariante mit den Pfeilen für die erzwungene Folge wird sofort gezeigt,
-    // ohne Extra-Klick – der eigene Zug ist über den Text ("Dein Zug: ...") und das Brett
-    // während des Ziehens selbst schon sichtbar gewesen.
-    if (canShowSolution) {
-      showSolutionStepper();
-    } else if (playedUci) {
-      board.setArrows([arrowFor(playedUci, correct ? "own" : "opponent")]);
+    const quiz = !wasSecondAttempt && reps <= 1 ? quizForMove(item.fen, uci) : null;
+    if (quiz) {
+      renderQuiz(quiz, () => void resolveWithExplanation(true, !wasSecondAttempt, wasSecondAttempt));
+    } else {
+      void resolveWithExplanation(true, !wasSecondAttempt, wasSecondAttempt);
     }
   }
 
-  function showSolutionStepper(): void {
-    const feedback = area.querySelector("#feedback-area")!;
+  function renderQuiz(quiz: MoveQuiz, onContinue: () => void): void {
+    const quizArea = area.querySelector("#quiz-area")!;
+    const options = [quiz.distractors[0], quiz.correct, quiz.distractors[1]];
+    quizArea.innerHTML = `
+      <div class="task-card">
+        <p class="feedback-title">Warum funktioniert das?</p>
+        <div class="actions">${options.map((opt) => `<button class="btn-secondary quiz-opt">${escapeHtml(opt)}</button>`).join("")}</div>
+        <div id="quiz-feedback"></div>
+      </div>`;
+    quizArea.querySelectorAll<HTMLButtonElement>(".quiz-opt").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        quizArea.querySelectorAll<HTMLButtonElement>(".quiz-opt").forEach((b) => (b.disabled = true));
+        const chosenCorrect = btn.textContent === quiz.correct;
+        const fb = quizArea.querySelector("#quiz-feedback")!;
+        fb.innerHTML = `
+          <p class="stat-line">${chosenCorrect ? "Genau." : `Nicht ganz – richtig war: ${escapeHtml(quiz.correct)}`}</p>
+          <div class="actions"><button id="quiz-continue" class="btn-primary">Weiter</button></div>`;
+        fb.querySelector("#quiz-continue")!.addEventListener("click", onContinue);
+      });
+    });
+  }
+
+  /** Letzter Schritt, egal ob richtig oder falsch: Lösungs-Stepper + 5-teilige Erklärung + Weiter. */
+  async function resolveWithExplanation(wasCorrect: boolean, cleanCorrect: boolean, hadLapse: boolean): Promise<void> {
+    removeHintUi();
+    const tail = area.querySelector<HTMLElement>("#tail-area")!;
+    tail.innerHTML = `<p class="stat-line">Werte die Lösung aus...</p>`;
+
+    let structured: StructuredExplanation | null = null;
+    if (solutionUci?.length) {
+      try {
+        structured = await explainStructured(
+          getEngine(),
+          item.fen,
+          solutionUci,
+          moverColorChar,
+          DEFAULT_THRESHOLDS.fastNodes,
+          DEFAULT_THRESHOLDS.blunderPp,
+        );
+      } catch {
+        structured = null;
+      }
+    }
+
+    const merksatz = pillar ? PILLAR_QUESTIONS[pillar] : null;
+    tail.innerHTML = `
+      <div id="stepper-controls"></div>
+      ${renderStructuredHtml(structured, merksatz, wasCorrect)}
+      <div class="actions"><button id="continue-btn" class="btn-primary">Nächste Aufgabe</button></div>`;
+
+    tail.querySelector("#zwang-info-btn")?.addEventListener("click", () => {
+      const box = tail.querySelector<HTMLElement>("#zwang-info-box")!;
+      box.hidden = !box.hidden;
+    });
+    tail.querySelector("#continue-btn")!.addEventListener("click", () => onDone(cleanCorrect, hadLapse));
+
+    if (solutionUci?.length) {
+      showSolutionStepper(tail.querySelector<HTMLElement>("#stepper-controls")!);
+    }
+  }
+
+  function renderStructuredHtml(structured: StructuredExplanation | null, merksatz: string | null, wasCorrect: boolean): string {
+    if (!structured) {
+      const fallback = describeLine(item.fen, solutionUci, moverColorChar);
+      return `<p class="feedback-explain"><strong>${wasCorrect ? "Der Gedanke dahinter:" : "Besser – der Gedanke dahinter:"}</strong> ${escapeHtml(fallback)}</p>`;
+    }
+    const zwangHtml = structured.zwang
+      ? `<p class="feedback-explain"><strong>Zwang:</strong> ${escapeHtml(structured.zwang.satz)}
+           <button id="zwang-info-btn" class="btn-secondary" style="padding:1px 8px;font-size:0.85em;margin-left:4px">?</button></p>
+         <div id="zwang-info-box" class="hint-box" hidden>${escapeHtml(ERZWUNGEN_VS_ZUGZWANG_TEXT)}</div>`
+      : "";
+    const merksatzHtml = merksatz ? `<p class="feedback-explain"><strong>Merksatz:</strong> ${escapeHtml(merksatz)}</p>` : "";
+    const tiefeHtml = `
+      <details class="more-depth">
+        <summary>Mehr Tiefe</summary>
+        ${structured.wennAnders ? `<p class="feedback-explain">${escapeHtml(structured.wennAnders)}</p>` : `<p class="stat-line">Keine belegbare, deutlich andere Alternative gefunden.</p>`}
+        ${structured.naechsteFalle ? `<p class="feedback-explain">${escapeHtml(structured.naechsteFalle)}</p>` : ""}
+      </details>`;
+    return `
+      <p class="feedback-explain"><strong>Idee:</strong> ${escapeHtml(structured.idee)}</p>
+      ${zwangHtml}
+      ${merksatzHtml}
+      ${tiefeHtml}`;
+  }
+
+  function showSolutionStepper(controlsHost: HTMLElement): void {
     board.setFen(item.fen);
-    const steps = buildSteps(item.solutionPv ?? item.acceptableUci);
+    const steps = buildSteps(solutionUci);
     const stepLabel = area.querySelector<HTMLElement>("#step-label")!;
     stepLabel.hidden = false;
-    const controls = document.createElement("div");
-    controls.className = "actions";
-    controls.innerHTML = `<button id="sol-prev" class="btn-secondary">← Zurück</button><button id="sol-next" class="btn-secondary">Weiter →</button>`;
-    feedback.insertBefore(controls, feedback.querySelector("#continue-btn")!.closest(".actions"));
+    controlsHost.innerHTML = `<div class="actions"><button id="sol-prev" class="btn-secondary">← Zurück</button><button id="sol-next" class="btn-secondary">Weiter →</button></div>`;
     let stepIdx = 0;
     const renderStep = (): void => {
       board.setFen(steps[stepIdx].fen);
@@ -265,16 +486,16 @@ function renderMoveTask(
           .map((s, i) => arrowFor(s.uci!, (stepIdx + i) % 2 === 0 ? "own" : "opponent")),
       );
       stepLabel.textContent = stepIdx === 0 ? "Ausgangsstellung" : `Zug ${stepIdx}: ${steps[stepIdx].san}`;
-      (controls.querySelector("#sol-prev") as HTMLButtonElement).disabled = stepIdx === 0;
-      (controls.querySelector("#sol-next") as HTMLButtonElement).disabled = stepIdx === steps.length - 1;
+      (controlsHost.querySelector("#sol-prev") as HTMLButtonElement).disabled = stepIdx === 0;
+      (controlsHost.querySelector("#sol-next") as HTMLButtonElement).disabled = stepIdx === steps.length - 1;
     };
-    controls.querySelector("#sol-prev")!.addEventListener("click", () => {
+    controlsHost.querySelector("#sol-prev")!.addEventListener("click", () => {
       if (stepIdx > 0) {
         stepIdx--;
         renderStep();
       }
     });
-    controls.querySelector("#sol-next")!.addEventListener("click", () => {
+    controlsHost.querySelector("#sol-next")!.addEventListener("click", () => {
       if (stepIdx < steps.length - 1) {
         stepIdx++;
         renderStep();
@@ -306,7 +527,8 @@ function renderMoveTask(
       const el = area.querySelector("#timer");
       if (el) el.textContent = String(secondsLeft);
       if (secondsLeft <= 0 && !done) {
-        finish(false, null, "");
+        done = true;
+        finishWrongFinal(null, false);
       }
     }, 1000);
   }

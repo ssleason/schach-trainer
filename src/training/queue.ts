@@ -72,6 +72,26 @@ export async function topUpLichessItems(): Promise<void> {
   }
 }
 
+/**
+ * Sucht eine ANDERE Aufgabe mit demselben Fehlertyp, die noch nicht in der heutigen Runde
+ * vorkam (Wiedervorlage nach einem Fehler: "eine andere Stellung mit derselben Idee").
+ * Liefert null, wenn es keine passende, noch nicht gesehene Aufgabe gibt – nichts erzwingen.
+ */
+export async function findAlternativeItem(
+  errorType: TrainingItem["errorType"],
+  excludeIds: Set<string>,
+): Promise<TrainingItem | null> {
+  if (!errorType) return null;
+  const [ownErrors, lichessItems] = await Promise.all([
+    listTrainingItems("own_error"),
+    listTrainingItems("lichess"),
+  ]);
+  const candidates = [...ownErrors, ...lichessItems].filter(
+    (it) => it.errorType === errorType && !excludeIds.has(it.id),
+  );
+  return candidates[0] ?? null;
+}
+
 export async function buildDayQueue(minutes: 10 | 20 | 30): Promise<QueueEntry[]> {
   const budgetSeconds = minutes * 60;
   const [items, reviews] = await Promise.all([listTrainingItems(), getAllTrainingReviews()]);

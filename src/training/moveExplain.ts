@@ -1,5 +1,5 @@
 import { Chess, type Square } from "chess.js";
-import type { StockfishEngine } from "../engine/client";
+import type { StockfishEngine, MultiPvLine } from "../engine/client";
 import { winPercentForSide } from "../analysis/winprob";
 
 const VALUES: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
@@ -412,6 +412,7 @@ export interface MoveJudgment {
   winProbLoss: number; // positiv = Verschlechterung, aus Sicht von `mover`
   description: string;
   opponentReply: string | null; // was der Gegner danach tun kann, falls relevant
+  opponentReplyUci: string | null; // derselbe Zug als UCI, um ihn auf dem Brett vorzuspielen
 }
 
 /**
@@ -438,9 +439,272 @@ export async function judgeUserMove(
 
   const description = describeMove(fenBefore, uci);
   let opponentReply: string | null = null;
+  let opponentReplyUci: string | null = null;
   if (before.winProb - after.winProb >= 5 && after.bestMoveUci) {
     opponentReply = describeMove(fenAfter, after.bestMoveUci);
+    opponentReplyUci = after.bestMoveUci;
   }
 
-  return { winProbLoss: before.winProb - after.winProb, description, opponentReply };
+  return { winProbLoss: before.winProb - after.winProb, description, opponentReply, opponentReplyUci };
+}
+
+// --- Strukturierte Erklärung in 5 festen Teilen (Phase 3) ---
+
+/**
+ * Einmalige Mini-Erklärung, über einen "?"-Link neben dem Wort "Zwang:" erreichbar (siehe
+ * Spezifikation: "erzwungener Zug" und "Zugzwang" sauber unterscheiden).
+ */
+export const ERZWUNGEN_VS_ZUGZWANG_TEXT =
+  "Ein erzwungener Zug heißt: Der Gegner MUSS auf eine konkrete Drohung reagieren (Schach, drohender Materialverlust) – er hat zwar formal mehrere legale Züge, aber alle außer einem sind deutlich schlechter. Zugzwang ist etwas anderes: Der Gegner ist am Zug, und egal WAS er spielt, jeder einzelne seiner Züge verschlechtert seine Stellung, weil er gerade lieber gar nicht ziehen würde. Erzwungene Züge kommen im Mittelspiel durch Taktik zustande, Zugzwang vor allem in Endspielen mit wenig Material.";
+
+export type ZwangKind = "einzigLegal" | "deutlichBeste" | "nichtErzwungen";
+
+export interface ZwangClassification {
+  kind: ZwangKind;
+  satz: string;
+}
+
+export interface StructuredExplanation {
+  idee: string;
+  zwang: ZwangClassification | null; // null, wenn die Linie nach dem eigenen Zug schon vorbei ist (Matt/Patt)
+  wennAnders: string | null; // null, wenn nicht von der Engine belegbar
+  naechsteFalle: string | null; // null, wenn keine echte Falle nachweisbar ist
+}
+
+function signFor(fen: string): 1 | -1 {
+  return fen.split(" ")[1] === "w" ? 1 : -1;
+}
+
+function winProbFromLine(fen: string, line: MultiPvLine | undefined, side: "white" | "black"): number | null {
+  if (!line) return null;
+  const sign = signFor(fen);
+  const cp = line.cp !== null && line.cp !== undefined ? sign * line.cp : null;
+  const mate = line.mate !== null && line.mate !== undefined ? sign * line.mate : null;
+  if (cp === null && mate === null) return null;
+  return winPercentForSide(cp, mate, side);
+}
+
+/**
+ * Klassifiziert, wie erzwungen ein Antwortzug wirklich ist – nie stillschweigend behauptet:
+ * "einzigLegal" nur, wenn chess.js tatsächlich nur einen legalen Zug findet; "deutlichBeste"
+ * nur, wenn die Engine den zweitbesten Zug deutlich schlechter bewertet (Schwelle
+ * `blunderPp`); sonst ehrlich "nichtErzwungen".
+ */
+async function classifyZwang(
+  engine: StockfishEngine,
+  fenAfterOwnMove: string,
+  nodes: number,
+  blunderPp: number,
+): Promise<{ classification: ZwangClassification | null; lines: MultiPvLine[] }> {
+  const chess = new Chess(fenAfterOwnMove);
+  if (chess.isCheckmate() || chess.isStalemate() || chess.isDraw()) {
+    return { classification: null, lines: [] };
+  }
+  const legalMoves = chess.moves({ verbose: true });
+  if (legalMoves.length === 1) {
+    return {
+      classification: { kind: "einzigLegal", satz: `${legalMoves[0].san} ist hier der einzige legale Zug.` },
+      lines: [],
+    };
+  }
+  const replierSide: "white" | "black" = fenAfterOwnMove.split(" ")[1] === "w" ? "white" : "black";
+  const result = await engine.analyze(fenAfterOwnMove, { nodes, multiPv: 2 });
+  const lines = result.lines;
+  if (lines.length < 2) {
+    return {
+      classification: { kind: "nichtErzwungen", satz: "Nicht eindeutig zu belegen, ob es Alternativen gibt." },
+      lines,
+    };
+  }
+  const wp1 = winProbFromLine(fenAfterOwnMove, lines[0], replierSide);
+  const wp2 = winProbFromLine(fenAfterOwnMove, lines[1], replierSide);
+  if (wp1 === null || wp2 === null) {
+    return { classification: { kind: "nichtErzwungen", satz: "Nicht eindeutig zu belegen." }, lines };
+  }
+  const gap = wp1 - wp2;
+  if (gap >= blunderPp) {
+    return {
+      classification: {
+        kind: "deutlichBeste",
+        satz: "Jeder andere Zug verliert für den Gegner deutlich mehr – diese Antwort ist zwar nicht die einzig legale, aber mit großem Abstand die beste.",
+      },
+      lines,
+    };
+  }
+  return {
+    classification: {
+      kind: "nichtErzwungen",
+      satz: "Nicht zwingend, nur naheliegend – der Gegner hätte hier durchaus brauchbare Alternativen.",
+    },
+    lines,
+  };
+}
+
+/**
+ * Sucht eine wirklich belegbare "nächste Falle": einen zweiten, naheliegenden aber falschen
+ * Zug von demselben Feld wie der tatsächliche zweite Lösungszug, der laut Engine deutlich
+ * schlechter ist (Schwelle `blunderPp`). Liefert null, wenn es sowas nicht gibt – lieber
+ * nichts zeigen als etwas erfinden.
+ */
+async function findNaechsteFalle(
+  engine: StockfishEngine,
+  fenBeforeSecondOwnMove: string,
+  actualUci: string,
+  moverSide: "white" | "black",
+  nodes: number,
+  blunderPp: number,
+): Promise<string | null> {
+  const chess = new Chess(fenBeforeSecondOwnMove);
+  const from = actualUci.slice(0, 2) as Square;
+  const to = actualUci.slice(2, 4);
+  let legalFromSquare: ReturnType<typeof chess.moves>;
+  try {
+    legalFromSquare = chess.moves({ square: from, verbose: true }) as ReturnType<typeof chess.moves>;
+  } catch {
+    return null;
+  }
+  const alternatives = (legalFromSquare as unknown as { to: string; san: string; flags: string }[]).filter(
+    (m) => m.to !== to,
+  );
+  if (alternatives.length === 0) return null;
+  const candidate =
+    alternatives.find((m) => m.flags.includes("c") || m.san.includes("+")) ?? alternatives[0];
+  const candidateUci = `${from}${candidate.to}`;
+
+  const chessActual = new Chess(fenBeforeSecondOwnMove);
+  const moveActual = chessActual.move({ from, to: to as Square });
+  const chessAlt = new Chess(fenBeforeSecondOwnMove);
+  const moveAlt = chessAlt.move({ from, to: candidate.to as Square });
+  if (!moveActual || !moveAlt) return null;
+
+  const [afterActual, afterAlt] = await Promise.all([
+    evalWinProbForMover(engine, chessActual.fen(), moverSide, nodes),
+    evalWinProbForMover(engine, chessAlt.fen(), moverSide, nodes),
+  ]);
+  const loss = afterActual.winProb - afterAlt.winProb;
+  if (loss < blunderPp) return null; // nicht deutlich genug belegbar
+  return `Pass auf: ${candidate.san} sieht ähnlich aus, ist hier aber ein Fehler. ${describeMove(fenBeforeSecondOwnMove, candidateUci)} Das kostet dich etwa ${Math.round(loss)} Prozentpunkte gegenüber der Lösung.`;
+}
+
+/**
+ * Baut die 5-teilige Erklärung (Idee / Zwang / Wenn er anders spielt / Nächste Falle /
+ * Merksatz wird vom Aufrufer ergänzt) aus echten Fakten – jedes Feld bleibt `null`, wenn es
+ * nicht belegbar ist, statt etwas zu behaupten, das nicht stimmt.
+ */
+export async function explainStructured(
+  engine: StockfishEngine,
+  fenBefore: string,
+  uciMoves: string[],
+  moverColor: "w" | "b",
+  nodes: number,
+  blunderPp: number,
+): Promise<StructuredExplanation> {
+  const idee = describeMove(fenBefore, uciMoves[0]);
+  if (uciMoves.length < 2) {
+    return { idee, zwang: null, wennAnders: null, naechsteFalle: null };
+  }
+  const chess = new Chess(fenBefore);
+  const firstMove = chess.move({
+    from: uciMoves[0].slice(0, 2),
+    to: uciMoves[0].slice(2, 4),
+    promotion: uciMoves[0].length > 4 ? uciMoves[0].slice(4) : undefined,
+  });
+  if (!firstMove) {
+    return { idee, zwang: null, wennAnders: null, naechsteFalle: null };
+  }
+  const fenAfterOwnMove = chess.fen();
+  const moverSide: "white" | "black" = moverColor === "w" ? "white" : "black";
+
+  const { classification: zwang, lines } = await classifyZwang(engine, fenAfterOwnMove, nodes, blunderPp);
+
+  let wennAnders: string | null = null;
+  if (zwang?.kind !== "einzigLegal" && lines.length >= 2 && lines[1].pv[0]) {
+    const altUci = lines[1].pv[0];
+    const actualReplyUci = uciMoves[1];
+    if (altUci.slice(0, 4) !== actualReplyUci.slice(0, 4)) {
+      wennAnders = `Wenn er stattdessen anders spielt: ${describeMove(fenAfterOwnMove, altUci)}`;
+    }
+  }
+
+  let naechsteFalle: string | null = null;
+  if (uciMoves.length >= 3) {
+    const chess2 = new Chess(fenAfterOwnMove);
+    const secondMove = chess2.move({
+      from: uciMoves[1].slice(0, 2),
+      to: uciMoves[1].slice(2, 4),
+      promotion: uciMoves[1].length > 4 ? uciMoves[1].slice(4) : undefined,
+    });
+    if (secondMove) {
+      naechsteFalle = await findNaechsteFalle(engine, chess2.fen(), uciMoves[2], moverSide, nodes, blunderPp);
+    }
+  }
+
+  return { idee, zwang, wennAnders, naechsteFalle };
+}
+
+// --- "Warum funktioniert das?"-Quiz nach richtigem erstem Versuch ---
+
+type ClaimKey = MotifKey | "check" | "mate";
+
+const ALL_CLAIM_KEYS: ClaimKey[] = [
+  "fork",
+  "pin",
+  "skewer",
+  "discoveredCheck",
+  "discoveredAttack",
+  "hangingCapture",
+  "check",
+  "mate",
+];
+
+const CLAIM_LABEL: Record<ClaimKey, string> = {
+  fork: "Die Figur greift zwei wertvolle Ziele gleichzeitig an (Gabel).",
+  pin: "Eine gegnerische Figur wird an eine wertvollere dahinter gefesselt.",
+  skewer: "Eine wertvollere gegnerische Figur wird direkt angegriffen, dahinter steht noch etwas (Spieß).",
+  discoveredCheck: "Eine andere eigene Figur deckt durch den Zug den gegnerischen König auf (Abzugsschach).",
+  discoveredAttack: "Eine andere eigene Figur deckt durch den Zug eine gegnerische Figur auf (Abzug).",
+  hangingCapture: "Die geschlagene Figur war ungedeckt.",
+  check: "Der Zug gibt Schach.",
+  mate: "Der Zug setzt sofort matt.",
+};
+
+const CLAIM_PRIORITY: ClaimKey[] = [
+  "mate",
+  "discoveredCheck",
+  "fork",
+  "skewer",
+  "pin",
+  "discoveredAttack",
+  "hangingCapture",
+  "check",
+];
+
+export interface MoveQuiz {
+  correct: string;
+  distractors: string[]; // garantiert falsch für genau diesen Zug
+}
+
+/**
+ * Baut ein 3-Antworten-Quiz ("Warum funktioniert das?") ausschließlich aus Fakten dieses
+ * Zugs: die richtige Antwort ist das wichtigste tatsächlich zutreffende Merkmal, die beiden
+ * Distraktoren sind Merkmale, die für GENAU diesen Zug nachweislich NICHT zutreffen. Liefert
+ * null, wenn es nichts Auffälliges zu erklären gibt oder nicht genug echte Distraktoren.
+ */
+export function quizForMove(fenBefore: string, uci: string): MoveQuiz | null {
+  const facts = moveFacts(fenBefore, uci);
+  if (!facts) return null;
+  const trueKeys = new Set<ClaimKey>(facts.motifs.map((m) => m.key));
+  if (facts.isCheck) trueKeys.add("check");
+  if (facts.isMate) trueKeys.add("mate");
+  if (trueKeys.size === 0) return null;
+
+  const correctKey = CLAIM_PRIORITY.find((k) => trueKeys.has(k));
+  if (!correctKey) return null;
+  const falseKeys = ALL_CLAIM_KEYS.filter((k) => !trueKeys.has(k));
+  if (falseKeys.length < 2) return null;
+
+  return {
+    correct: CLAIM_LABEL[correctKey],
+    distractors: [CLAIM_LABEL[falseKeys[0]], CLAIM_LABEL[falseKeys[1]]],
+  };
 }
