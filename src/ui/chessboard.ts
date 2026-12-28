@@ -16,11 +16,16 @@ export interface BoardOptions {
 export interface BoardArrow {
   from: Square;
   to: Square;
-  /** "own" (blau) = eigener Zug, "opponent" (orange) = erzwungene Gegner-Antwort. */
-  kind?: "own" | "opponent";
+  /** "own" (blau) = eigener Zug, "opponent" (orange) = Gegner-Antwort, "danger" (rot) =
+   *  Gefahr/Falle. Pfeile sind nie die einzige Erklärung - immer mit einem Satz Text daneben. */
+  kind?: "own" | "opponent" | "danger";
 }
 
-const ARROW_COLORS: Record<"own" | "opponent", string> = { own: "#2f5fa8", opponent: "#d9480f" };
+const ARROW_COLORS: Record<"own" | "opponent" | "danger", string> = {
+  own: "#2f5fa8",
+  opponent: "#d9480f",
+  danger: "#b3261e",
+};
 
 function squareToUnitXY(square: Square, orientation: "white" | "black"): { x: number; y: number } {
   const file = square.charCodeAt(0) - 97; // 0-7
@@ -67,12 +72,48 @@ export class ChessBoard {
     }
   }
 
-  setFen(fen: string): void {
-    this.chess = new Chess(fen);
-    this.selected = null;
-    this.pendingPromotion = null;
-    this.arrows = [];
-    this.render();
+  /**
+   * Setzt eine neue Stellung. Kennt der Aufrufer den gerade gespielten Zug (lastMove),
+   * gleitet die Figur sanft von from nach to statt sofort umzuspringen - nur wenn der Zug
+   * schon bekannt ist, nie erfunden. Ohne lastMove wie bisher sofort. Sollen direkt danach
+   * auch Pfeile stehen, hier mit übergeben statt separat setArrows aufzurufen – sonst würde
+   * dessen eigener Render-Durchlauf die gerade gestartete Animation sofort wieder zunichtemachen.
+   */
+  setFen(fen: string, lastMove?: { from: Square; to: Square }, arrows: BoardArrow[] = []): void {
+    const apply = (): void => {
+      this.chess = new Chess(fen);
+      this.selected = null;
+      this.pendingPromotion = null;
+      this.arrows = arrows;
+      this.render();
+    };
+    if (lastMove && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      this.animateMove(lastMove, apply);
+    } else {
+      apply();
+    }
+  }
+
+  /** Lässt die Figur auf from..to kurz über ihren alten Platz gleiten (reines CSS-Transform,
+   *  kein neues Zugmodell - render() baut die Stellung wie gehabt komplett neu auf). */
+  private animateMove(lastMove: { from: Square; to: Square }, applyAndRender: () => void): void {
+    const fromEl = this.container.querySelector<HTMLElement>(`[data-square="${lastMove.from}"] .piece-img`);
+    const fromRect = fromEl?.getBoundingClientRect() ?? null;
+    applyAndRender();
+    if (!fromRect) return;
+    const toEl = this.container.querySelector<HTMLElement>(`[data-square="${lastMove.to}"] .piece-img`);
+    if (!toEl) return;
+    const toRect = toEl.getBoundingClientRect();
+    const dx = fromRect.left - toRect.left;
+    const dy = fromRect.top - toRect.top;
+    if (dx === 0 && dy === 0) return;
+    toEl.style.transition = "none";
+    toEl.style.transform = `translate(${dx}px, ${dy}px)`;
+    void toEl.getBoundingClientRect(); // Reflow erzwingen, damit der Startpunkt greift
+    requestAnimationFrame(() => {
+      toEl.style.transition = "transform 150ms ease";
+      toEl.style.transform = "translate(0, 0)";
+    });
   }
 
   /** Zeigt Pfeile für Züge an (z.B. um eine erzählte Zugfolge auch fürs Auge zu zeigen). */
@@ -196,7 +237,7 @@ export class ChessBoard {
         return `<line x1="${cx1}" y1="${cy1}" x2="${cx2}" y2="${cy2}" stroke="${color}" stroke-width="0.11" stroke-linecap="round" marker-end="url(#arrowhead-${a.kind ?? "own"})" opacity="0.9" />`;
       })
       .join("");
-    const markers = (["own", "opponent"] as const)
+    const markers = (["own", "opponent", "danger"] as const)
       .map(
         (kind) =>
           `<marker id="arrowhead-${kind}" markerWidth="4" markerHeight="4" refX="2.2" refY="2" orient="auto"><path d="M0,0 L4,2 L0,4 Z" fill="${ARROW_COLORS[kind]}" /></marker>`,

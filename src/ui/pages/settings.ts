@@ -1,14 +1,40 @@
-import { getThresholds, saveThresholds } from "../../db";
+import { getThresholds, saveThresholds, getMetaValue } from "../../db";
 import { DEFAULT_THRESHOLDS } from "../../types";
 import type { BenchmarkData } from "../../types";
 import { getBenchmark, saveBenchmark } from "../../stats/benchmark";
 import { formatDate } from "../format";
+import { getStoredTheme, setTheme, type ThemeChoice } from "../theme";
 
 export async function renderSettings(container: HTMLElement): Promise<void> {
   const t = await getThresholds();
   const benchmark = await getBenchmark();
+  const rating = await getMetaValue<number>("currentBlitzRating");
+  const maiaAllowed = rating === undefined || rating >= 1200;
+  const theme = getStoredTheme();
+  const themeOption = (value: ThemeChoice, label: string): string =>
+    `<label class="theme-option"><input type="radio" name="theme" value="${value}" ${theme === value ? "checked" : ""} /> ${label}</label>`;
   container.innerHTML = `
     <h1>Einstellungen</h1>
+    <div class="card">
+      <h2>Darstellung</h2>
+      <div class="theme-picker">
+        ${themeOption("system", "Automatisch")}
+        ${themeOption("light", "Hell")}
+        ${themeOption("dark", "Dunkel")}
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Weitere Seiten</h2>
+      <ul class="settings-links">
+        <li><a href="#/import">Import</a></li>
+        <li><a href="#/review">Fehler prüfen</a></li>
+        <li><a href="#/progress">Fortschritt</a></li>
+        <li><a href="#/blitz">Blitz &amp; Eröffnungen</a></li>
+        <li>${maiaAllowed ? `<a href="#/maia">2000er sehen</a>` : `<span class="missing">2000er sehen (ab 1200 Wertung)</span>`}</li>
+      </ul>
+    </div>
+
     <div class="card">
       <h2>Schwellenwerte</h2>
       <p>Wirken erst auf neu analysierte Züge (bereits ausgewertete Partien bleiben wie sie sind, außer du analysierst sie erneut).</p>
@@ -45,6 +71,10 @@ export async function renderSettings(container: HTMLElement): Promise<void> {
       <div id="benchmark-out"></div>
     </div>
   `;
+
+  container.querySelectorAll<HTMLInputElement>('input[name="theme"]').forEach((input) => {
+    input.addEventListener("change", () => setTheme(input.value as ThemeChoice));
+  });
 
   container.querySelector("#save-btn")!.addEventListener("click", async () => {
     const val = (id: string) => Number((container.querySelector(`#${id}`) as HTMLInputElement).value);

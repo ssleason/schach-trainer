@@ -1,5 +1,4 @@
 import { route, startRouter } from "./router";
-import { getMetaValue } from "../db";
 import { renderHome } from "./pages/home";
 import { renderImport } from "./pages/import";
 import { renderGames } from "./pages/games";
@@ -7,36 +6,47 @@ import { renderGameDetail } from "./pages/gameDetail";
 import { renderGameReview } from "./pages/gameReview";
 import { renderTrain } from "./pages/train";
 import { renderLesson } from "./pages/lesson";
+import { renderLearn } from "./pages/learn";
 import { renderReview } from "./pages/review";
 import { renderSettings } from "./pages/settings";
 import { renderProgress } from "./pages/progress";
 import { renderBlitz } from "./pages/blitz";
 import { renderMaia } from "./pages/maia";
 
-const NAV_ITEMS: { path: string; label: string }[] = [
-  { path: "/", label: "Start" },
-  { path: "/import", label: "Import" },
-  { path: "/games", label: "Partien" },
-  { path: "/train", label: "Training" },
-  { path: "/review", label: "Fehler prüfen" },
-  { path: "/progress", label: "Fortschritt" },
-  { path: "/blitz", label: "Blitz" },
-  { path: "/maia", label: "2000er sehen" },
-  { path: "/settings", label: "Einstellungen" },
+/** Die 4 Hauptbereiche: auf dem iPhone als Leiste unten, ab Tablet-Breite als Kopfzeile. */
+const TABS: { path: string; label: string; icon: string }[] = [
+  { path: "/train", label: "Heute", icon: "tab-icon-today" },
+  { path: "/", label: "Bericht", icon: "tab-icon-report" },
+  { path: "/learn", label: "Lernen", icon: "tab-icon-learn" },
+  { path: "/games", label: "Partien", icon: "tab-icon-games" },
 ];
+
+const TAB_ICON_HTML: Record<string, string> = {
+  "tab-icon-today": `<span class="icon-triangle"></span>`,
+  "tab-icon-report": `<span class="icon-bars"><span></span><span></span><span></span></span>`,
+  "tab-icon-learn": `<span class="icon-book"><span></span></span>`,
+  "tab-icon-games": `<span class="icon-pawn">&#9823;</span>`,
+};
 
 function updateActiveNav(): void {
   const hash = window.location.hash.slice(1) || "/";
-  document.querySelectorAll<HTMLAnchorElement>(".nav a").forEach((a) => {
+  document.querySelectorAll<HTMLAnchorElement>(".tabbar a").forEach((a) => {
     a.classList.toggle("active", a.getAttribute("href") === `#${hash}`);
   });
 }
 
 export function mountApp(root: HTMLElement): void {
   root.innerHTML = `
-    <header class="nav">
-      ${NAV_ITEMS.map((n) => `<a href="#${n.path}">${n.label}</a>`).join("")}
+    <header class="topbar">
+      <span class="topbar-title">Schach-Trainer</span>
+      <a href="#/settings" class="gear" aria-label="Einstellungen">&#9881;</a>
     </header>
+    <nav class="tabbar">
+      ${TABS.map(
+        (t) =>
+          `<a href="#${t.path}" class="tab"><span class="tab-icon">${TAB_ICON_HTML[t.icon]}</span><span class="tab-label">${t.label}</span></a>`,
+      ).join("")}
+    </nav>
     <main id="page"></main>
   `;
   const page = root.querySelector<HTMLElement>("#page")!;
@@ -48,6 +58,7 @@ export function mountApp(root: HTMLElement): void {
   route("/game-review/:id", (p) => renderGameReview(page, p.id));
   route("/train", () => renderTrain(page));
   route("/lesson/:pillar", (p) => renderLesson(page, p.pillar));
+  route("/learn", () => renderLearn(page));
   route("/review", () => renderReview(page));
   route("/progress", () => renderProgress(page));
   route("/blitz", () => renderBlitz(page));
@@ -57,14 +68,4 @@ export function mountApp(root: HTMLElement): void {
   window.addEventListener("hashchange", updateActiveNav);
   startRouter();
   updateActiveNav();
-  void applyRatingGates(root);
-}
-
-/** "2000er sehen" ist erst ab 1200 Wertung sinnvoll - bei unbekannter Wertung lieber zeigen
- *  als fälschlich verstecken. */
-async function applyRatingGates(root: HTMLElement): Promise<void> {
-  const rating = await getMetaValue<number>("currentBlitzRating");
-  if (rating !== undefined && rating < 1200) {
-    root.querySelector<HTMLAnchorElement>('.nav a[href="#/maia"]')?.remove();
-  }
 }

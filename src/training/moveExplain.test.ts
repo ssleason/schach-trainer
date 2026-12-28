@@ -287,7 +287,8 @@ describe("explainStructured: Zwang-Einstufung, Alternative, nächste Falle", () 
     ]) as unknown as StockfishEngine;
     const result = await explainStructured(fake, fen, ["d5c7", "e8d8", "c7a8"], "w", 1000, 15);
     expect(result.naechsteFalle).not.toBeNull();
-    expect(result.naechsteFalle).toContain("Prozentpunkte");
+    expect(result.naechsteFalle?.text).toContain("Prozentpunkte");
+    expect(result.naechsteFalle?.uci).toMatch(/^[a-h][1-8][a-h][1-8]/);
   });
 
   it("liefert KEINE 'nächste Falle', wenn der naheliegende Folgezug kaum schlechter ist", async () => {

@@ -468,7 +468,7 @@ export interface StructuredExplanation {
   idee: string;
   zwang: ZwangClassification | null; // null, wenn die Linie nach dem eigenen Zug schon vorbei ist (Matt/Patt)
   wennAnders: string | null; // null, wenn nicht von der Engine belegbar
-  naechsteFalle: string | null; // null, wenn keine echte Falle nachweisbar ist
+  naechsteFalle: { text: string; uci: string } | null; // null, wenn keine echte Falle nachweisbar ist
 }
 
 function signFor(fen: string): 1 | -1 {
@@ -553,7 +553,7 @@ async function findNaechsteFalle(
   moverSide: "white" | "black",
   nodes: number,
   blunderPp: number,
-): Promise<string | null> {
+): Promise<{ text: string; uci: string } | null> {
   const chess = new Chess(fenBeforeSecondOwnMove);
   const from = actualUci.slice(0, 2) as Square;
   const to = actualUci.slice(2, 4);
@@ -583,7 +583,10 @@ async function findNaechsteFalle(
   ]);
   const loss = afterActual.winProb - afterAlt.winProb;
   if (loss < blunderPp) return null; // nicht deutlich genug belegbar
-  return `Pass auf: ${candidate.san} sieht ähnlich aus, ist hier aber ein Fehler. ${describeMove(fenBeforeSecondOwnMove, candidateUci)} Das kostet dich etwa ${Math.round(loss)} Prozentpunkte gegenüber der Lösung.`;
+  return {
+    text: `Pass auf: ${candidate.san} sieht ähnlich aus, ist hier aber ein Fehler. ${describeMove(fenBeforeSecondOwnMove, candidateUci)} Das kostet dich etwa ${Math.round(loss)} Prozentpunkte gegenüber der Lösung.`,
+    uci: candidateUci,
+  };
 }
 
 /**
@@ -626,7 +629,7 @@ export async function explainStructured(
     }
   }
 
-  let naechsteFalle: string | null = null;
+  let naechsteFalle: { text: string; uci: string } | null = null;
   if (uciMoves.length >= 3) {
     const chess2 = new Chess(fenAfterOwnMove);
     const secondMove = chess2.move({

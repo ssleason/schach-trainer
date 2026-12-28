@@ -124,6 +124,23 @@ export const PILLAR_LABELS: Record<Pillar, string> = {
   zwingende_zuege: "Zwingende Züge",
 };
 
+/** Kurzes Symbol je Pfeiler (kein Icon-Font/Asset nötig), überall konsistent verwendet. */
+export const PILLAR_ICON: Record<Pillar, string> = {
+  sicher_ziehen: "SZ",
+  drohung_sehen: "DS",
+  geschenke_nehmen: "GN",
+  matt_und_patt: "MP",
+  vorsprung_heimbringen: "VH",
+  uhr: "U",
+  guter_start: "GS",
+  zwingende_zuege: "ZZ",
+};
+
+/** CSS-Variable (hell/dunkel in style.css definiert) für die feste Farbe je Pfeiler. */
+export function pillarColorVar(pillar: Pillar): string {
+  return `var(--pillar-${pillar})`;
+}
+
 export const PILLAR_QUESTIONS: Record<Pillar, string> = {
   sicher_ziehen: "Kann er danach etwas umsonst schlagen?",
   drohung_sehen: "Was will sein letzter Zug?",

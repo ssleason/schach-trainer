@@ -7,7 +7,7 @@ import { getBenchmark } from "../../stats/benchmark";
 import { PILLAR_EXPLANATIONS } from "../../content/pillars";
 import { hasLessonFor, getLessonProgress } from "./lesson";
 import { escapeHtml, PHASE_LABELS } from "../format";
-import { PILLAR_LABELS, PILLAR_QUESTIONS, PILLAR_ORDER } from "../../types";
+import { PILLAR_LABELS, PILLAR_QUESTIONS, PILLAR_ICON, pillarColorVar } from "../../types";
 import type { MaiaFindingsData, Pillar } from "../../types";
 
 const PILLAR_STATUS_LABELS: Record<PillarStatusLevel, string> = {
@@ -121,14 +121,18 @@ function pillarCardHtml(
 ): string {
   const expl = PILLAR_EXPLANATIONS[stat.pillar];
   return `
-    <div class="card card-focus">
-      <h2>${title} (${share})</h2>
-      <p class="focus-title">${PILLAR_LABELS[stat.pillar]}</p>
+    <div class="card card-focus" style="border-left: 4px solid ${pillarColorVar(stat.pillar)};">
+      <div class="focus-head">
+        <span class="pillar-badge" style="background: ${pillarColorVar(stat.pillar)};">${PILLAR_ICON[stat.pillar]}</span>
+        <div>
+          <p class="focus-title">${PILLAR_LABELS[stat.pillar]}</p>
+          <p class="stat-line">${title} &middot; ${share}</p>
+        </div>
+      </div>
       <p>${expl.wasPassiert}</p>
       <p><strong>Warum es Punkte kostet:</strong> ${expl.warumPunkte}</p>
       <p class="stat-line">Hat dich ${stat.pointsLost} Partiepunkt(e) in ${stat.gamesCount} Partie(n) gekostet.</p>
-      <p><strong>Merkfrage:</strong> ${PILLAR_QUESTIONS[stat.pillar]}</p>
-      <p><strong>Denkregel für den Blitz:</strong> ${expl.denkregel}</p>
+      <div class="denkregel-box"><strong>Merkfrage:</strong> ${PILLAR_QUESTIONS[stat.pillar]}<br><strong>Denkregel für den Blitz:</strong> ${expl.denkregel}</div>
       ${examplesHtml ? `<p><strong>Beispiele aus deinen Partien:</strong></p><ul>${examplesHtml}</ul>` : ""}
       ${hasLessonFor(stat.pillar) ? `<div class="actions"><a href="#/lesson/${stat.pillar}" class="btn-primary">Das lernen</a></div>` : ""}
       ${extraNote}
@@ -258,7 +262,7 @@ export async function renderHome(container: HTMLElement): Promise<void> {
   const barRows = [
     ...report.pillarStats.map(
       (s) =>
-        `<div class="bar-row"><span class="bar-label">${PILLAR_LABELS[s.pillar]} <span class="pillar-status">${PILLAR_STATUS_LABELS[pillarStatusOf(s.pillar)]}</span></span><div class="bar-track"><div class="bar-fill" style="width:${(s.pointsLost / maxPoints) * 100}%"></div></div><span class="bar-value">${s.pointsLost}</span></div>`,
+        `<div class="bar-row"><span class="pillar-badge pillar-badge-sm" style="background: ${pillarColorVar(s.pillar)};">${PILLAR_ICON[s.pillar]}</span><span class="bar-label">${PILLAR_LABELS[s.pillar]} <span class="pillar-status">${PILLAR_STATUS_LABELS[pillarStatusOf(s.pillar)]}</span></span><div class="bar-track"><div class="bar-fill" style="width:${(s.pointsLost / maxPoints) * 100}%; background: ${pillarColorVar(s.pillar)};"></div></div><span class="bar-value">${s.pointsLost}</span></div>`,
     ),
     report.sonstigesPoints > 0
       ? `<div class="bar-row"><span class="bar-label">Sonstiges / unklar</span><div class="bar-track"><div class="bar-fill bar-fill-muted" style="width:${(report.sonstigesPoints / maxPoints) * 100}%"></div></div><span class="bar-value">${report.sonstigesPoints}</span></div>`
@@ -283,30 +287,16 @@ export async function renderHome(container: HTMLElement): Promise<void> {
   const analyzedGamesTotal = games.filter((g) => moves.some((m) => m.gameId === g.id && m.analysisDepth));
   const notYetAnalyzed = games.length - analyzedGamesTotal.length;
 
-  const availableLessons = PILLAR_ORDER.filter((p) => hasLessonFor(p));
-  const lessonsHtml =
-    availableLessons.length > 0
-      ? `<div class="card">
-          <h2>Lektionen</h2>
-          <p>Schritt-für-Schritt-Lektionen, unabhängig von deinem aktuellen Fokus:</p>
-          <ul>${availableLessons.map((p) => `<li><a href="#/lesson/${p}">${PILLAR_LABELS[p]}</a></li>`).join("")}</ul>
-        </div>`
-      : "";
-
   container.innerHTML = `
     <h1>Mein Spielbericht</h1>
     <div class="card card-fazit"><p>${fazit}</p></div>
-    ${roadmapHtml}
-    ${lessonsHtml}
     ${focusHtml}
-    ${vorsprungHtml}
     ${strengthHtml}
+    ${roadmapHtml}
+    ${vorsprungHtml}
     ${diagramHtml}
+    <p><a href="#/learn" class="btn-link">Zum Lernbereich →</a></p>
     <p><a href="#/train" class="btn-primary btn-link">Heute trainieren</a></p>
-    <p>
-      <a href="#/progress">Fortschritt über Zeit →</a> ·
-      <a href="#/blitz">Blitz &amp; Eröffnungen →</a>
-    </p>
     ${notYetAnalyzed > 0 ? `<p><a href="#/games">${notYetAnalyzed} Partie(n) noch nicht analysiert →</a></p>` : ""}
   `;
 }

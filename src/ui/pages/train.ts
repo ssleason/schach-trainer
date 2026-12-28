@@ -36,14 +36,31 @@ import {
   type StructuredExplanation,
   type MoveQuiz,
 } from "../../training/moveExplain";
-import { DEFAULT_THRESHOLDS, PILLAR_QUESTIONS, PILLAR_LABELS } from "../../types";
+import { DEFAULT_THRESHOLDS, PILLAR_QUESTIONS, PILLAR_LABELS, PILLAR_ICON, pillarColorVar } from "../../types";
 import type { TrainingItem, Pillar } from "../../types";
 
 const TIMED_SECONDS = 15;
 const VORSATZ_KEY = "dayPlanVorsatz";
 
-function arrowFor(uci: string, kind: "own" | "opponent"): { from: Square; to: Square; kind: "own" | "opponent" } {
+function arrowFor(
+  uci: string,
+  kind: "own" | "opponent" | "danger",
+): { from: Square; to: Square; kind: "own" | "opponent" | "danger" } {
   return { from: uci.slice(0, 2) as Square, to: uci.slice(2, 4) as Square, kind };
+}
+
+/** Immer sichtbare Kontextzeile über dem Brett: Pfeiler-Symbol, -Farbe und Merkfrage.
+ *  Ohne bekannten Pfeiler fällt es auf eine schlichte Überschrift zurück. */
+function contextStripHtml(pillar: Pillar | null, fallbackTitle: string): string {
+  if (!pillar) return `<h2>${escapeHtml(fallbackTitle)}</h2>`;
+  return `
+    <div class="context-strip">
+      <span class="pillar-badge" style="background: ${pillarColorVar(pillar)};">${PILLAR_ICON[pillar]}</span>
+      <div class="context-text">
+        <div class="context-pillar">${escapeHtml(PILLAR_LABELS[pillar])}</div>
+        <div class="context-question">${escapeHtml(PILLAR_QUESTIONS[pillar])}</div>
+      </div>
+    </div>`;
 }
 
 /** Hauptfokus-Pfeiler (wie home.ts) + Vorsprung-Thema-Pfeiler, für den Tagesplan und den
@@ -148,7 +165,10 @@ function runSteps(container: HTMLElement, steps: DayPlanStep[], stepIdx: number,
   const step = steps[stepIdx];
   if (step.kind === "queue") {
     const secondsLimitFor = step.useBlitzGate ? (item: TrainingItem) => secondsLimitForItem(item, stats.blitzStages) : () => null;
-    runQueue(container, step.queue, secondsLimitFor, step.label, (correctCount, completed) => {
+    // Im gemischten Baustein (useBlitzGate) absichtlich kein Pfeiler-Hinweis vorab - sonst
+    // verrät die Kontextzeile selbst schon, um welchen Fehlertyp es geht.
+    const hideTopic = step.useBlitzGate === true;
+    runQueue(container, step.queue, secondsLimitFor, step.label, hideTopic, (correctCount, completed) => {
       stats.correctCount += correctCount;
       stats.totalGraded += completed.length;
       stats.tacticLike.push(...completed.filter((e) => e.item.kind === "own_error" || e.item.kind === "lichess"));
@@ -233,7 +253,7 @@ function showFinalSummary(container: HTMLElement, stats: SessionStats): void {
       <a href="#/" class="btn-secondary">Zur Startseite</a>
     </div>`;
   container.querySelector("#timed-btn")?.addEventListener("click", () => {
-    runQueue(container, stats.tacticLike, () => TIMED_SECONDS, "Mit Zeitlimit", (correctCount, completed) => {
+    runQueue(container, stats.tacticLike, () => TIMED_SECONDS, "Mit Zeitlimit", false, (correctCount, completed) => {
       showFinalSummary(container, { correctCount, totalGraded: completed.length, tacticLike: [], blitzStages: stats.blitzStages });
     });
   });
@@ -244,6 +264,7 @@ function runQueue(
   queue: QueueEntry[],
   secondsLimitFor: (item: TrainingItem) => number | null,
   blockLabel: string,
+  hideTopic: boolean,
   onBlockDone: (correctCount: number, completed: QueueEntry[]) => void,
 ): void {
   let idx = 0;
@@ -287,7 +308,7 @@ function runQueue(
       idx++;
       next();
     };
-    renderTaskCard(container, entry, idx + 1, queue.length, blockLabel, secondsLimit, reps, onDone);
+    renderTaskCard(container, entry, idx + 1, queue.length, blockLabel, secondsLimit, hideTopic, reps, onDone);
   };
 
   next();
@@ -300,6 +321,7 @@ function renderTaskCard(
   total: number,
   blockLabel: string,
   secondsLimit: number | null,
+  hideTopic: boolean,
   reps: number,
   onDone: (cleanCorrect: boolean, hadLapse: boolean) => void,
 ): void {
@@ -314,7 +336,7 @@ function renderTaskCard(
   } else if (item.kind === "own_advantage") {
     renderAdvantageTask(area, item, (correct) => onDone(correct, false));
   } else {
-    renderMoveTask(area, item, secondsLimit, reps, onDone);
+    renderMoveTask(area, item, secondsLimit, hideTopic, reps, onDone);
   }
 }
 
@@ -323,6 +345,7 @@ function renderMoveTask(
   area: HTMLElement,
   item: TrainingItem,
   secondsLimit: number | null,
+  hideTopic: boolean,
   reps: number,
   onDone: (cleanCorrect: boolean, hadLapse: boolean) => void,
 ): void {
@@ -335,11 +358,13 @@ function renderMoveTask(
 
   const solutionUci = item.solutionPv ?? item.acceptableUci;
   const moverColorChar = item.mover === "white" ? "w" : "b";
+  // pillar steuert die Merksatz-/Quiz-Inhalte NACH der Antwort - die stimmen unabhängig
+  // davon, ob die Kontextzeile VOR der Antwort das Thema verraten durfte.
   const pillar = item.errorType ? pillarOfErrorType(item.errorType) : null;
 
   area.innerHTML = `
     <div class="task-card">
-      <h2>Finde den besten Zug</h2>
+      ${contextStripHtml(hideTopic ? null : pillar, "Finde den besten Zug")}
       <p class="stat-line">${item.mover === "white" ? "Weiß" : "Schwarz"} am Zug${timed ? ` · noch <span id="timer">${secondsLeft}</span>s` : ""}</p>
       <div class="board-wrap"><div id="task-board"></div></div>
       <p id="step-label" class="stat-line" hidden></p>
@@ -422,12 +447,16 @@ function renderMoveTask(
     const fenAfterOwn = applyUciLocal(item.fen, uci);
     let finalFen = fenAfterOwn;
     const arrows = [arrowFor(uci, "own" as const)];
+    let opponentReplyMove: { from: Square; to: Square } | undefined;
     if (judgment?.opponentReplyUci) {
       finalFen = applyUciLocal(fenAfterOwn, judgment.opponentReplyUci);
       arrows.push(arrowFor(judgment.opponentReplyUci, "opponent"));
+      opponentReplyMove = {
+        from: judgment.opponentReplyUci.slice(0, 2) as Square,
+        to: judgment.opponentReplyUci.slice(2, 4) as Square,
+      };
     }
-    board.setFen(finalFen);
-    board.setArrows(arrows);
+    board.setFen(finalFen, opponentReplyMove, arrows);
     feedback.innerHTML = `
       <div class="task-feedback wrong">
         <p class="feedback-title">Schau, was dann passiert:</p>
@@ -598,6 +627,14 @@ function renderMoveTask(
       const box = tail.querySelector<HTMLElement>("#zwang-info-box")!;
       box.hidden = !box.hidden;
     });
+    tail.querySelector("#falle-btn")?.addEventListener("click", () => {
+      if (!structured?.naechsteFalle) return;
+      const stepsForFalle = buildSteps(solutionUci);
+      const posBeforeFalle = stepsForFalle[2]?.fen;
+      if (!posBeforeFalle) return;
+      board.setFen(posBeforeFalle);
+      board.setArrows([arrowFor(structured.naechsteFalle.uci, "danger")]);
+    });
     tail.querySelector("#continue-btn")!.addEventListener("click", () => onDone(cleanCorrect, hadLapse));
 
     if (solutionUci?.length) {
@@ -620,7 +657,12 @@ function renderMoveTask(
       <details class="more-depth">
         <summary>Mehr Tiefe</summary>
         ${structured.wennAnders ? `<p class="feedback-explain">${escapeHtml(structured.wennAnders)}</p>` : `<p class="stat-line">Keine belegbare, deutlich andere Alternative gefunden.</p>`}
-        ${structured.naechsteFalle ? `<p class="feedback-explain">${escapeHtml(structured.naechsteFalle)}</p>` : ""}
+        ${
+          structured.naechsteFalle
+            ? `<p class="feedback-explain">${escapeHtml(structured.naechsteFalle.text)}
+                 <button id="falle-btn" class="btn-secondary" style="padding:1px 8px;font-size:0.85em;margin-left:4px">Falle zeigen</button></p>`
+            : ""
+        }
       </details>`;
     return `
       <p class="feedback-explain"><strong>Idee:</strong> ${escapeHtml(structured.idee)}</p>
@@ -634,21 +676,29 @@ function renderMoveTask(
     const steps = buildSteps(solutionUci);
     const stepLabel = area.querySelector<HTMLElement>("#step-label")!;
     stepLabel.hidden = false;
-    controlsHost.innerHTML = `<div class="actions"><button id="sol-prev" class="btn-secondary">← Zurück</button><button id="sol-next" class="btn-secondary">Weiter →</button></div>`;
+    controlsHost.innerHTML = `
+      <div class="actions"><button id="sol-prev" class="btn-secondary">← Zurück</button><button id="sol-next" class="btn-secondary">Weiter →</button></div>
+      <p class="arrow-legend stat-line">Blau = dein Zug &middot; Orange = Antwort des Gegners &middot; Rot = Gefahr/Falle</p>`;
     let stepIdx = 0;
+    let prevStepIdx = 0;
     const renderStep = (): void => {
-      board.setFen(steps[stepIdx].fen);
       // Zeigt von der aktuellen Stellung aus gleich die nächsten bis zu 3 Halbzüge als
       // Pfeile auf einmal – die ganze erzwungene Folge auf einen Blick statt Klick für Klick.
       const upcoming = steps.slice(stepIdx + 1, stepIdx + 4);
-      board.setArrows(
-        upcoming
-          .filter((s) => s.uci)
-          .map((s, i) => arrowFor(s.uci!, (stepIdx + i) % 2 === 0 ? "own" : "opponent")),
-      );
+      const arrows = upcoming
+        .filter((s) => s.uci)
+        .map((s, i) => arrowFor(s.uci!, (stepIdx + i) % 2 === 0 ? "own" : "opponent"));
+      // Nur beim Vorwärtsklick um genau einen Zug ist der gerade gespielte Zug bekannt
+      // und wird animiert gleitend gezeigt - rückwärts oder übersprungen springt es wie bisher.
+      const justPlayedUci = stepIdx === prevStepIdx + 1 ? steps[stepIdx].uci : null;
+      const lastMove = justPlayedUci
+        ? { from: justPlayedUci.slice(0, 2) as Square, to: justPlayedUci.slice(2, 4) as Square }
+        : undefined;
+      board.setFen(steps[stepIdx].fen, lastMove, arrows);
       stepLabel.textContent = stepIdx === 0 ? "Ausgangsstellung" : `Zug ${stepIdx}: ${steps[stepIdx].san}`;
       (controlsHost.querySelector("#sol-prev") as HTMLButtonElement).disabled = stepIdx === 0;
       (controlsHost.querySelector("#sol-next") as HTMLButtonElement).disabled = stepIdx === steps.length - 1;
+      prevStepIdx = stepIdx;
     };
     controlsHost.querySelector("#sol-prev")!.addEventListener("click", () => {
       if (stepIdx > 0) {
@@ -704,7 +754,7 @@ function renderThreatTask(
 ): void {
   area.innerHTML = `
     <div class="task-card">
-      <h2>Was droht der Gegner?</h2>
+      ${contextStripHtml("drohung_sehen", "Was droht der Gegner?")}
       <p class="stat-line">${item.mover === "white" ? "Weiß" : "Schwarz"} am Zug. Droht hier gerade etwas Konkretes?</p>
       <div class="board-wrap"><div id="task-board"></div></div>
       <div class="actions">
@@ -745,7 +795,7 @@ function renderAdvantageTask(area: HTMLElement, item: TrainingItem, onDone: (cor
 
   area.innerHTML = `
     <div class="task-card">
-      <h2>Vorteil verwerten</h2>
+      ${contextStripHtml("vorsprung_heimbringen", "Vorteil verwerten")}
       <p class="stat-line">Du stehst hier gewonnen – spiel die Stellung bis zum Matt oder bis der Gegner aufgibt (hier: deutlicher Materialvorsprung reicht).</p>
       <div class="board-wrap"><div id="task-board"></div></div>
       <p id="status-line" class="stat-line"></p>
@@ -783,7 +833,7 @@ function renderAdvantageTask(area: HTMLElement, item: TrainingItem, onDone: (cor
     const from = result.bestMoveUci.slice(0, 2);
     const to = result.bestMoveUci.slice(2, 4);
     const promotion = result.bestMoveUci.length > 4 ? result.bestMoveUci.slice(4) : undefined;
-    board.setFen(applyUci(fen, from, to, promotion));
+    board.setFen(applyUci(fen, from, to, promotion), { from: from as Square, to: to as Square });
     pliesPlayed++;
     const outcome2 = checkOutcome(board.getFen());
     if (outcome2) {
@@ -824,7 +874,7 @@ function renderAdvantageTask(area: HTMLElement, item: TrainingItem, onDone: (cor
         const from = result.bestMoveUci.slice(0, 2);
         const to = result.bestMoveUci.slice(2, 4);
         const promotion = result.bestMoveUci.length > 4 ? result.bestMoveUci.slice(4) : undefined;
-        board.setFen(applyUci(item.fen, from, to, promotion));
+        board.setFen(applyUci(item.fen, from, to, promotion), { from: from as Square, to: to as Square });
         statusLine.textContent = "Du bist am Zug.";
       }
     })();

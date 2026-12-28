@@ -1,3 +1,4 @@
+import type { Square } from "chess.js";
 import { getGame, getMoves } from "../../db";
 import { ChessBoard } from "../chessboard";
 import { ERROR_LABELS } from "../../stats/homeStats";
@@ -52,12 +53,21 @@ export async function renderGameReview(container: HTMLElement, gameId: string): 
   const boardEl = container.querySelector<HTMLElement>("#review-board")!;
   const board = new ChessBoard(boardEl, START_FEN, { interactive: false });
 
+  let prevPly = -1;
+
   function fenAt(ply: number): string {
     return ply < 0 ? START_FEN : moves[ply].fenAfter;
   }
 
   function renderStep(): void {
-    board.setFen(fenAt(currentPly));
+    // Nur beim Vorwärtsklick um genau einen Halbzug ist der gerade gespielte Zug bekannt
+    // und wird animiert gleitend gezeigt - rückwärts springt es wie bisher.
+    const justPlayedUci = currentPly === prevPly + 1 && currentPly >= 0 ? moves[currentPly].uci : null;
+    const lastMove = justPlayedUci
+      ? { from: justPlayedUci.slice(0, 2) as Square, to: justPlayedUci.slice(2, 4) as Square }
+      : undefined;
+    board.setFen(fenAt(currentPly), lastMove);
+    prevPly = currentPly;
     const label = container.querySelector("#ply-label")!;
     if (currentPly < 0) {
       label.textContent = "Startstellung";

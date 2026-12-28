@@ -1,7 +1,9 @@
 import "./style.css";
 import { mountApp } from "./ui/app";
 import { requestPersistence } from "./db";
+import { applyTheme } from "./ui/theme";
 
+applyTheme();
 mountApp(document.getElementById("app")!);
 void requestPersistence();
 

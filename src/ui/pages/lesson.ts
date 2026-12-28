@@ -111,14 +111,20 @@ export async function renderLesson(container: HTMLElement, pillarParam: string):
     const moverChar = step.position.mover === "white" ? "w" : "b";
     const narrative = describeLine(step.position.fen, step.position.solutionUci, moverChar);
     let idx = 0;
+    let prevIdx = 0;
     const update = (): void => {
-      board.setFen(steps[idx].fen);
       const upcoming = steps.slice(idx + 1, idx + 4);
-      board.setArrows(upcoming.filter((s) => s.uci).map((s, i) => arrowFor(s.uci!, (idx + i) % 2 === 0 ? "own" : "opponent")));
+      const arrows = upcoming.filter((s) => s.uci).map((s, i) => arrowFor(s.uci!, (idx + i) % 2 === 0 ? "own" : "opponent"));
+      const justPlayedUci = idx === prevIdx + 1 ? steps[idx].uci : null;
+      const lastMove = justPlayedUci
+        ? { from: justPlayedUci.slice(0, 2) as Square, to: justPlayedUci.slice(2, 4) as Square }
+        : undefined;
+      board.setFen(steps[idx].fen, lastMove, arrows);
       container.querySelector("#step-label")!.textContent = idx === 0 ? "Ausgangsstellung" : `Zug ${idx}: ${steps[idx].san}`;
       (container.querySelector("#sol-prev") as HTMLButtonElement).disabled = idx === 0;
       (container.querySelector("#sol-next") as HTMLButtonElement).disabled = idx === steps.length - 1;
       container.querySelector("#vorgemacht-text")!.textContent = idx === steps.length - 1 ? narrative : "";
+      prevIdx = idx;
     };
     container.querySelector("#sol-prev")!.addEventListener("click", () => { if (idx > 0) { idx--; update(); } });
     container.querySelector("#sol-next")!.addEventListener("click", () => { if (idx < steps.length - 1) { idx++; update(); } });
@@ -255,7 +261,10 @@ export async function renderLesson(container: HTMLElement, pillarParam: string):
       const engine = getEngine();
       const res = await engine.analyze(fen, { nodes: 800, multiPv: 1 });
       if (!res.bestMoveUci) return finish("win");
-      board.setFen(applyUci(fen, res.bestMoveUci));
+      board.setFen(applyUci(fen, res.bestMoveUci), {
+        from: res.bestMoveUci.slice(0, 2) as Square,
+        to: res.bestMoveUci.slice(2, 4) as Square,
+      });
       pliesPlayed++;
       const result2 = outcome(board.getFen());
       if (result2) return finish(result2);
