@@ -19,6 +19,14 @@ describe("LESSONS: jede Stellung und jeder Zug ist belegt (chess.js)", () => {
         const chess = new Chess(fen);
         expect(chess.turn()).toBe(mover === "white" ? "w" : "b");
 
+        // chess.js prüft nicht, ob die Seite, die NICHT am Zug ist, bereits im Schach steht –
+        // so eine Stellung ist nach echten Schachregeln unmöglich (siehe Fehler bei der
+        // ersten "Matt und Patt"-Falle). Mit getauschtem Zugrecht gegenprüfen.
+        const fenParts = fen.split(" ");
+        fenParts[1] = fenParts[1] === "w" ? "b" : "w";
+        const flipped = new Chess(fenParts.join(" "));
+        expect(flipped.isCheck(), `${fen}: Gegenseite steht schon im Schach – unmögliche Stellung`).toBe(false);
+
         if (step.kind === "im_spiel") {
           // Offenes Weiterspielen: Stellung darf nicht schon vorbei sein.
           expect(chess.isCheckmate()).toBe(false);
